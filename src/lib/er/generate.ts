@@ -25,7 +25,16 @@ function mapType(c: Column, d: Dialect) {
     t = d === "sqlite" ? "INTEGER" : big ? "BIGINT" : "INT";
   }
   if (d === "sqlite" && c.pk && c.autoIncrement) t = "INTEGER";
+  // SQLite no tiene ENUM/SET: texto + CHECK con los valores (ver columnSql)
+  if (d === "sqlite" && /^(enum|set)\s*\(/i.test(t)) t = "TEXT";
   return t;
+}
+
+/** SQLite solo acepta literales sin paréntesis en DEFAULT; las funciones van entre paréntesis. */
+function sqliteDefault(v: string) {
+  if (/^(now\(\)|current_timestamp(\(\))?|getdate\(\)|sysdatetime\(\)|localtimestamp)$/i.test(v)) return "CURRENT_TIMESTAMP";
+  if (/^(current_date|current_time|null|true|false)$/i.test(v) || /^-?\d+(\.\d+)?$/.test(v) || /^'[\s\S]*'$/.test(v) || /^\([\s\S]*\)$/.test(v)) return v;
+  return `(${v})`;
 }
 
 function columnSql(c: Column, d: Dialect, inlinePk: boolean) {
@@ -42,7 +51,9 @@ function columnSql(c: Column, d: Dialect, inlinePk: boolean) {
   } else if (c.notNull) parts.push("NOT NULL");
   if (c.autoIncrement && d === "mysql") parts.push("AUTO_INCREMENT");
   if (c.unique && !c.pk) parts.push("UNIQUE");
-  if (c.default !== undefined && c.default !== "" && !(c.autoIncrement && /^nextval\(/i.test(c.default))) parts.push(`DEFAULT ${c.default}`);
+  if (c.default !== undefined && c.default !== "" && !(c.autoIncrement && /^nextval\(/i.test(c.default))) parts.push(`DEFAULT ${d === "sqlite" ? sqliteDefault(c.default) : c.default}`);
+  if (c.check) parts.push(`CHECK (${c.check})`);
+  else if (d === "sqlite" && /^(enum|set)\s*\(/i.test(c.type.trim())) parts.push(`CHECK (${q(c.name, d)} IN (${c.type.slice(c.type.indexOf("(") + 1, c.type.lastIndexOf(")"))}))`);
   if (c.comment && d === "mysql") parts.push(`COMMENT ${str(c.comment)}`);
   return parts.join(" ");
 }
@@ -58,7 +69,7 @@ function fkSql(s: Schema, r: Relation, d: Dialect) {
   return sql;
 }
 
-const tableName = (t: Table, d: Dialect) => (t.schema && d !== "sqlite" && d !== "mysql" ? `${q(t.schema, d)}.${q(t.name, d)}` : q(t.name, d));
+export const tableName = (t: Table, d: Dialect) => (t.schema && d !== "sqlite" && d !== "mysql" ? `${q(t.schema, d)}.${q(t.name, d)}` : q(t.name, d));
 
 /** Orden topológico: primero las tablas referenciadas. Las que cierran un ciclo quedan para ALTER TABLE. */
 function topo(s: Schema) {

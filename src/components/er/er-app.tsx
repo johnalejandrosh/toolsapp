@@ -4,12 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { notify } from "@/components/os/events";
 import { Icon } from "@/components/ui/icons";
 import { autoLayout, type Positions } from "@/lib/er/layout";
-import { addRelation, bounds, EMPTY, freeName, newTable, removeTable, suggestRelations, TABLE_COLORS, tableById, type Dialect, type Schema } from "@/lib/er/model";
+import { addRelation, bounds, duplicateTable, EMPTY, freeName, newTable, relationLabel, removeTable, suggestRelations, TABLE_COLORS, tableById, type Dialect, type Schema } from "@/lib/er/model";
 import { parseSql } from "@/lib/er/parse-sql";
 import { SAMPLES } from "@/lib/er/samples";
 import { ErCanvas, MAX_K, MIN_K, Minimap, type Selection, type Viewport } from "./canvas";
+import { DataSim } from "./data-sim";
 import { exportImage } from "./export-image";
-import { refreshFonts, tableSize } from "./geometry";
+import { edgeGeometry, refreshFonts, tableSize } from "./geometry";
 import { Inspector } from "./inspector";
 import { SidePanel, type PanelTab } from "./side-panel";
 import { ToolButton } from "./ui";
@@ -21,6 +22,15 @@ import { useHistory } from "./use-history";
  */
 
 const STORE = "er-diagram-v1";
+const UI_STORE = "er-ui-v1";
+type Ui = { panel: boolean; minimap: boolean };
+const loadUi = (): Ui => {
+  try {
+    return { panel: false, minimap: false, ...JSON.parse(localStorage.getItem(UI_STORE) ?? "{}") };
+  } catch {
+    return { panel: false, minimap: false };
+  }
+};
 type Saved = { schema: Schema; sql: string; dialect: Dialect; viewport?: Viewport };
 
 function load(): Saved | null {
@@ -67,7 +77,14 @@ export function ErApp() {
   const [viewport, setViewportState] = useState<Viewport>(boot.viewport ?? { x: 40, y: 40, k: 1 });
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [selection, setSelection] = useState<Selection>(null);
-  const [panel, setPanel] = useState(() => window.innerWidth >= 900);
+  const [ui, setUi] = useState(loadUi);
+  const panel = ui.panel;
+  const setPanel = useCallback((v: boolean | ((p: boolean) => boolean)) => setUi((u) => ({ ...u, panel: typeof v === "function" ? v(u.panel) : v })), []);
+  // Las propiedades solo se abren cuando el usuario las pide (doble clic, Enter o “Editar”)
+  const [inspector, setInspector] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [help, setHelp] = useState(false);
+  const [sim, setSim] = useState(false);
   const [panelTab, setPanelTab] = useState<PanelTab>("sql");
   const [search, setSearch] = useState("");
   const [focusName, setFocusName] = useState(0);
@@ -91,6 +108,12 @@ export function ErApp() {
       setFontsReady((n) => n + 1);
     });
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(UI_STORE, JSON.stringify(ui));
+    } catch {}
+  }, [ui]);
 
   // Guardado automático
   useEffect(() => {
@@ -151,12 +174,13 @@ export function ErApp() {
       if (!t || !el) return;
       const { w, h } = tableSize(t);
       const k = Math.max(viewport.k, 0.85);
-      // Centra en el espacio que deja libre el inspector
+      // Centra en el espacio que deja libre el inspector (si está abierto)
       const room = el.clientWidth - (el.clientWidth >= 720 ? 364 : 0);
-      animateViewport({ k, x: room / 2 - (t.x + w / 2) * k, y: el.clientHeight / 2 - (t.y + h / 2) * k });
+      const room2 = inspector ? room : el.clientWidth;
+      animateViewport({ k, x: room2 / 2 - (t.x + w / 2) * k, y: el.clientHeight / 2 - (t.y + h / 2) * k });
       setSelection({ kind: "table", id });
     },
-    [schema, viewport.k, animateViewport],
+    [schema, viewport.k, animateViewport, inspector],
   );
 
   /** Si el inspector tapa la tabla elegida, desplaza el lienzo para dejarla a la vista. */
@@ -186,14 +210,28 @@ export function ErApp() {
     (s: Selection) => {
       end();
       setSelection(s);
+      if (!s) setInspector(false);
     },
     [end],
   );
+
+  const openInspector = (s: Selection) => {
+    if (!s) return;
+    end();
+    setSelection(s);
+    setInspector(true);
+    setSuggestOpen(false);
+    setHelp(false);
+    if (s.kind === "table") revealTable(s.id);
+    // El botón "Editar" desaparece al abrir: sin esto el foco cae en <body> y se pierden los atajos
+    rootRef.current?.focus({ preventScroll: true });
+  };
 
   const createTableAt = (x: number, y: number) => {
     const t = newTable(freeName("nueva_tabla", schema.tables.map((x) => x.name)), Math.round(x / 8) * 8, Math.round(y / 8) * 8, TABLE_COLORS[schema.tables.length % TABLE_COLORS.length], dialect);
     set((s) => ({ ...s, tables: [...s.tables, t] }));
     setSelection({ kind: "table", id: t.id });
+    setInspector(true);
     setFocusName((n) => n + 1);
   };
 
@@ -292,7 +330,8 @@ export function ErApp() {
     if (!r.id) return notify("Esa columna ya tiene una relación");
     set(() => r.schema);
     setSelection({ kind: "relation", id: r.id });
-    notify("Relación creada");
+    const l = relationLabel(r.schema, r.schema.relations.find((x) => x.id === r.id)!);
+    notify(`Relación creada: ${l.from} → ${l.to}`);
   };
 
   const suggestions = useMemo(() => suggestRelations(schema), [schema]);
@@ -309,6 +348,15 @@ export function ErApp() {
     if (sel.kind === "table") set((s) => removeTable(s, sel.id));
     else set((s) => ({ ...s, relations: s.relations.filter((r) => r.id !== sel.id) }));
     setSelection(null);
+    setInspector(false);
+  };
+
+  const duplicateSelected = () => {
+    if (sel?.kind !== "table") return;
+    const r = duplicateTable(schema, sel.id);
+    if (!r.id) return;
+    set(() => r.schema);
+    setSelection({ kind: "table", id: r.id });
   };
 
   const clearAll = () => {
@@ -342,14 +390,24 @@ export function ErApp() {
     } else if (mod && k === "f") {
       e.preventDefault();
       document.getElementById("er-search")?.focus();
+    } else if (mod && k === "d") {
+      e.preventDefault();
+      duplicateSelected();
     } else if (mod) return;
     else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       removeSelection();
     } else if (e.key === "Escape") {
-      setSelection(null);
-      setSuggestOpen(false);
+      if (suggestOpen || help) {
+        setSuggestOpen(false);
+        setHelp(false);
+      } else if (inspector) setInspector(false);
+      else setSelection(null);
+    } else if (e.key === "Enter" && sel) {
+      e.preventDefault();
+      openInspector(sel);
     } else if (k === "n") createTableCenter();
+    else if (k === "d" && schema.tables.length) setSim(true);
     else if (k === "f") fitTo(schema);
     else if (k === "l") arrange();
     else if (e.key === "+" || e.key === "=") zoomBy(1.25);
@@ -363,8 +421,8 @@ export function ErApp() {
     }
   };
 
-  const cols = schema.tables.reduce((a, t) => a + t.columns.length, 0);
   const api = { schema, dialect, set, begin, end, onSelect: select, onFocusTable: focusTable };
+  const showInspector = inspector && !!sel;
 
   return (
     <div
@@ -372,8 +430,8 @@ export function ErApp() {
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onPointerDown={(e) => {
-        const tag = (e.target as HTMLElement).tagName;
-        if (!["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag) && !(e.target as HTMLElement).closest("aside")) rootRef.current?.focus({ preventScroll: true });
+        const el = e.target as HTMLElement;
+        if (!["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(el.tagName) && !el.closest("aside")) rootRef.current?.focus({ preventScroll: true });
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -383,42 +441,45 @@ export function ErApp() {
       }}
       className="absolute inset-0 flex flex-col overflow-hidden bg-ctp-base outline-none"
     >
-      {/* Barra de herramientas */}
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-[var(--win-line)] bg-ctp-base px-2">
-        <ToolButton icon="sidebar" label="Panel" onClick={() => setPanel((v) => !v)} active={panel} />
-        <span className="mx-1 h-5 w-px bg-fg/10" />
+      {/* Barra de herramientas: solo lo esencial */}
+      <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-[var(--win-line)] bg-ctp-base px-2">
+        <ToolButton icon="sidebar" label="SQL y exportar" onClick={() => setPanel((v) => !v)} active={panel} />
+        <span className="mx-1.5 h-4 w-px bg-fg/10" />
         <ToolButton icon="plus" label="Tabla" showLabel onClick={createTableCenter} kbd="N" />
-        <ToolButton icon="layout" label="Ordenar" showLabel onClick={arrange} disabled={!schema.tables.length} kbd="L" />
-        <div className="relative">
-          <ToolButton icon="sparkle" label="Sugerir relaciones" showLabel onClick={() => setSuggestOpen((v) => !v)} disabled={!suggestions.length} badge={suggestions.length} active={suggestOpen} />
-          {suggestOpen && suggestions.length > 0 && (
-            <div className="absolute top-10 left-0 z-40 w-80 animate-drop rounded-2xl border border-[var(--win-line)] bg-ctp-base p-3 shadow-2xl">
-              <p className="text-[12.5px] font-semibold">Relaciones por convención de nombres</p>
-              <p className="mt-0.5 mb-2 text-[11.5px] leading-snug text-ctp-overlay1">Columnas como cliente_id o id_cliente que apuntan a una tabla existente pero no tienen FK declarada.</p>
-              <ul className="mb-3 max-h-56 space-y-0.5 overflow-y-auto">
-                {suggestions.map((x) => {
-                  const ft = tableById(schema, x.fromTable)!;
-                  const tt = tableById(schema, x.toTable)!;
-                  return (
-                    <li key={x.key} className="flex items-center gap-1.5 rounded-lg bg-fg/[0.04] px-2 py-1.5 font-mono text-[11px]">
-                      <span className="truncate">
-                        {ft.name}.{ft.columns.find((c) => c.id === x.fromColumn)?.name}
-                      </span>
-                      <span className="text-accent">→</span>
-                      <span className="truncate">
-                        {tt.name}.{tt.columns.find((c) => c.id === x.toColumn)?.name}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-              <button type="button" onClick={applySuggestions} className="h-8 w-full rounded-lg bg-accent text-[12.5px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98]">
-                Agregar {suggestions.length} relaciones
-              </button>
-            </div>
-          )}
-        </div>
-        <span className="mx-1 h-5 w-px bg-fg/10" />
+        <ToolButton icon="layout" label="Ordenar automáticamente" onClick={arrange} disabled={!schema.tables.length} kbd="L" />
+        <ToolButton icon="dice" label="Simular datos" showLabel onClick={() => setSim(true)} disabled={!schema.tables.length} kbd="D" />
+        {suggestions.length > 0 && (
+          <div className="relative">
+            <ToolButton icon="sparkle" label="Sugerir relaciones" onClick={() => setSuggestOpen((v) => !v)} badge={suggestions.length} active={suggestOpen} />
+            {suggestOpen && (
+              <div className="absolute top-10 left-0 z-40 w-80 animate-drop rounded-2xl border border-[var(--win-line)] bg-ctp-base p-3 shadow-2xl">
+                <p className="text-[12.5px] font-semibold">Relaciones por convención de nombres</p>
+                <p className="mt-0.5 mb-2 text-[11.5px] leading-snug text-ctp-overlay1">Columnas como cliente_id o id_cliente que apuntan a una tabla existente pero no tienen FK declarada.</p>
+                <ul className="mb-3 max-h-56 space-y-0.5 overflow-y-auto">
+                  {suggestions.map((x) => {
+                    const ft = tableById(schema, x.fromTable)!;
+                    const tt = tableById(schema, x.toTable)!;
+                    return (
+                      <li key={x.key} className="flex items-center gap-1.5 rounded-lg bg-fg/[0.04] px-2 py-1.5 font-mono text-[11px]">
+                        <span className="truncate">
+                          {ft.name}.{ft.columns.find((c) => c.id === x.fromColumn)?.name}
+                        </span>
+                        <span className="text-accent">→</span>
+                        <span className="truncate">
+                          {tt.name}.{tt.columns.find((c) => c.id === x.toColumn)?.name}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <button type="button" onClick={applySuggestions} className="h-8 w-full rounded-lg bg-accent text-[12.5px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98]">
+                  Agregar {suggestions.length} relaciones
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <span className="mx-1.5 h-4 w-px bg-fg/10" />
         <ToolButton
           icon="undo"
           label="Deshacer"
@@ -439,7 +500,6 @@ export function ErApp() {
           disabled={!canRedo}
           kbd="⇧⌘Z"
         />
-        <ToolButton icon="trash" label="Vaciar diagrama" onClick={clearAll} disabled={!schema.tables.length} />
 
         <div className="relative ml-auto hidden min-w-0 items-center @xl:flex">
           <Icon name="search" className="pointer-events-none absolute left-2.5 size-3.5 text-ctp-overlay1" />
@@ -456,15 +516,14 @@ export function ErApp() {
                 if (t) focusTable(t.id);
               }
             }}
-            placeholder="Buscar tabla o columna"
-            className="h-8 w-36 rounded-lg border border-fg/[0.08] bg-ctp-mantle pr-2 pl-7 text-[12.5px] outline-none transition-all placeholder:text-ctp-overlay0 focus:w-52 focus:border-accent @3xl:w-44"
+            placeholder="Buscar"
+            className="h-8 w-28 rounded-lg bg-fg/[0.05] pr-2 pl-7 text-[12.5px] outline-none transition-all placeholder:text-ctp-overlay0 focus:w-52 focus:bg-fg/[0.08]"
           />
         </div>
         <span className="ml-auto @xl:hidden" />
         <ToolButton
           icon="download"
           label="Exportar"
-          showLabel
           onClick={() => {
             setPanel(true);
             setPanelTab("exportar");
@@ -489,6 +548,8 @@ export function ErApp() {
             onSelectRelation={(id) => select({ kind: "relation", id })}
             onExportImage={doExport}
             onOpenFile={openFile}
+            onClear={clearAll}
+            onSimulate={() => setSim(true)}
             onClose={() => setPanel(false)}
             sqlRef={sqlRef}
           />
@@ -507,59 +568,167 @@ export function ErApp() {
             onMoveEnd={end}
             onLink={link}
             onCreateAt={createTableAt}
-            onOpen={(id) => {
-              setSelection({ kind: "table", id });
-              setFocusName((n) => n + 1);
-            }}
-            onTableClick={revealTable}
+            onOpen={openInspector}
+            onDragChange={setDragging}
             search={search}
             svgRef={svgRef}
             onSize={setSize}
           />
 
-          {!schema.tables.length && <EmptyState onSql={() => {
+          {!showInspector && !dragging && sel && (
+            <SelectionBar
+              schema={schema}
+              sel={sel}
+              viewport={viewport}
+              onEdit={() => openInspector(sel)}
+              onDuplicate={duplicateSelected}
+              onDelete={removeSelection}
+            />
+          )}
+
+          {!schema.tables.length && (
+            <EmptyState
+              onSql={() => {
                 setPanel(true);
                 setPanelTab("sql");
                 setTimeout(() => sqlRef.current?.focus(), 50);
-              }} onSample={() => loadSample("tienda")} onTable={createTableCenter} />}
+              }}
+              onSample={() => loadSample("tienda")}
+              onTable={createTableCenter}
+            />
+          )}
 
-          {/* Minimapa y zoom */}
+          {/* Esquina inferior: conteo, minimapa opcional, ayuda y zoom */}
           <div className="pointer-events-none absolute right-3 bottom-3 left-3 flex items-end justify-between gap-3">
-            <div className="pointer-events-auto hidden @2xl:block">
-              <Minimap
-                schema={schema}
-                viewport={viewport}
-                size={size}
-                onCenter={(x, y) => setViewport((v) => ({ ...v, x: size.w / 2 - x * v.k, y: size.h / 2 - y * v.k }))}
-              />
+            <div className="pointer-events-auto flex flex-col items-start gap-2">
+              {ui.minimap && (
+                <div className="hidden animate-fade @2xl:block">
+                  <Minimap
+                    schema={schema}
+                    viewport={viewport}
+                    size={size}
+                    onCenter={(x, y) => setViewport((v) => ({ ...v, x: size.w / 2 - x * v.k, y: size.h / 2 - y * v.k }))}
+                  />
+                </div>
+              )}
+              {schema.tables.length > 0 && (
+                <span className="rounded-full bg-ctp-base/80 px-2.5 py-1 text-[11px] text-ctp-overlay1 tabular-nums shadow-sm backdrop-blur">
+                  {schema.tables.length} tablas · {schema.relations.length} relaciones
+                </span>
+              )}
             </div>
-            <div className={`pointer-events-auto ml-auto flex items-center gap-0.5 rounded-xl border border-[var(--win-line)] bg-ctp-base/90 p-1 shadow-lg backdrop-blur transition-[margin] ${sel ? "@3xl:mr-[352px]" : ""}`}>
+            <div className={`pointer-events-auto relative ml-auto flex items-center gap-0.5 rounded-xl border border-[var(--win-line)] bg-ctp-base/90 p-0.5 shadow-lg backdrop-blur transition-[margin] ${showInspector ? "@3xl:mr-[352px]" : ""}`}>
               <ToolButton icon="minus" label="Alejar" onClick={() => zoomBy(0.8)} kbd="-" />
-              <button
-                type="button"
-                onClick={() => animateViewport({ ...viewport, k: 1 })}
-                title="Zoom al 100% (0)"
-                className="h-8 min-w-12 rounded-lg px-1.5 text-[11.5px] font-semibold text-ctp-subtext1 tabular-nums hover:bg-fg/[0.06]"
-              >
+              <button type="button" onClick={() => animateViewport({ ...viewport, k: 1 })} title="Zoom al 100% (0)" className="h-8 min-w-11 rounded-lg px-1 text-[11.5px] font-semibold text-ctp-subtext1 tabular-nums hover:bg-fg/[0.06]">
                 {Math.round(viewport.k * 100)}%
               </button>
               <ToolButton icon="plus" label="Acercar" onClick={() => zoomBy(1.25)} kbd="+" />
-              <span className="mx-0.5 h-5 w-px bg-fg/10" />
               <ToolButton icon="fit" label="Ajustar a la pantalla" onClick={() => fitTo(schema)} kbd="F" />
+              <span className="mx-0.5 hidden h-4 w-px bg-fg/10 @2xl:block" />
+              <span className="hidden @2xl:contents">
+                <ToolButton icon="grid" label="Minimapa" onClick={() => setUi((u) => ({ ...u, minimap: !u.minimap }))} active={ui.minimap} />
+              </span>
+              <ToolButton icon="keyboard" label="Atajos y ayuda" onClick={() => setHelp((v) => !v)} active={help} />
+              {help && <HelpCard onClose={() => setHelp(false)} />}
             </div>
           </div>
 
-          <Inspector api={api} selection={sel} focusName={focusName} onClose={() => select(null)} />
+          {showInspector && (
+            <Inspector
+              api={api}
+              selection={sel}
+              focusName={focusName}
+              onClose={() => {
+                setInspector(false);
+                rootRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          )}
         </div>
       </div>
 
-      {/* Barra de estado */}
-      <div className="flex h-7 shrink-0 items-center gap-3 border-t border-[var(--win-line)] bg-ctp-base px-3 text-[11px] text-ctp-overlay1">
-        <span className="tabular-nums">
-          {schema.tables.length} tablas · {cols} columnas · {schema.relations.length} relaciones
-        </span>
-        <span className="ml-auto hidden truncate @3xl:inline">Doble clic: nueva tabla · Arrastra ● de una columna a otra para relacionarlas · Rueda: mover · ⌘ + rueda: zoom · Supr: borrar</span>
+      {sim && (
+        <DataSim
+          schema={schema}
+          dialect={dialect}
+          onClose={() => {
+            setSim(false);
+            rootRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Barra mínima sobre lo seleccionado: las propiedades se abren solo si el usuario quiere. */
+function SelectionBar({ schema, sel, viewport: vp, onEdit, onDuplicate, onDelete }: { schema: Schema; sel: NonNullable<Selection>; viewport: Viewport; onEdit: () => void; onDuplicate: () => void; onDelete: () => void }) {
+  let x: number;
+  let y: number;
+  if (sel.kind === "table") {
+    const t = tableById(schema, sel.id);
+    if (!t) return null;
+    x = vp.x + (t.x + tableSize(t).w / 2) * vp.k;
+    y = vp.y + t.y * vp.k - 10;
+  } else {
+    const r = schema.relations.find((r) => r.id === sel.id);
+    const g = r && edgeGeometry(schema, r, new Map(schema.tables.map((t) => [t.id, t])));
+    if (!g) return null;
+    x = vp.x + g.mid.x * vp.k;
+    y = vp.y + g.mid.y * vp.k - 18;
+  }
+  const btn = "inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium transition active:scale-95";
+  return (
+    <div className="pointer-events-none absolute z-10" style={{ left: x, top: y, transform: "translate(-50%, -100%)" }}>
+      <div className="pointer-events-auto flex animate-pop items-center gap-0.5 rounded-xl border border-[var(--win-line)] bg-ctp-base/95 p-1 shadow-xl backdrop-blur" onPointerDown={(e) => e.stopPropagation()}>
+        <button type="button" onClick={onEdit} title="Editar propiedades (Enter o doble clic)" className={`${btn} text-ctp-text hover:bg-fg/[0.07]`}>
+          <Icon name="pencil" className="size-3.5" />
+          Editar
+        </button>
+        {sel.kind === "table" && (
+          <button type="button" onClick={onDuplicate} title="Duplicar (⌘D)" aria-label="Duplicar" className={`${btn} text-ctp-overlay1 hover:bg-fg/[0.07] hover:text-ctp-text`}>
+            <Icon name="copy" className="size-3.5" />
+          </button>
+        )}
+        <button type="button" onClick={onDelete} title="Eliminar (Supr)" aria-label="Eliminar" className={`${btn} text-ctp-overlay1 hover:bg-[#e5484d]/10 hover:text-[#e5484d]`}>
+          <Icon name="trash" className="size-3.5" />
+        </button>
       </div>
+    </div>
+  );
+}
+
+const SHORTCUTS: [string, string][] = [
+  ["Clic", "Seleccionar"],
+  ["Doble clic / Enter", "Editar propiedades"],
+  ["Doble clic en vacío", "Nueva tabla"],
+  ["Arrastrar ● de una columna", "Crear relación"],
+  ["Rueda / arrastrar fondo", "Moverse"],
+  ["⌘ + rueda", "Zoom"],
+  ["N · L · F", "Tabla · ordenar · ajustar"],
+  ["D", "Simular datos de prueba"],
+  ["Flechas", "Mover la tabla elegida"],
+  ["Supr · ⌘D", "Eliminar · duplicar"],
+  ["⌘Z · ⇧⌘Z", "Deshacer · rehacer"],
+];
+
+function HelpCard({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="absolute right-0 bottom-11 w-72 animate-drop rounded-2xl border border-[var(--win-line)] bg-ctp-base p-3 shadow-2xl">
+      <div className="mb-2 flex items-center">
+        <p className="flex-1 text-[12.5px] font-semibold">Atajos</p>
+        <button type="button" onClick={onClose} aria-label="Cerrar ayuda" className="grid size-6 place-items-center rounded-md text-ctp-overlay1 hover:bg-fg/[0.06]">
+          <Icon name="x" className="size-3.5" />
+        </button>
+      </div>
+      <dl className="space-y-1.5 text-[11.5px]">
+        {SHORTCUTS.map(([k, v]) => (
+          <div key={k} className="flex items-baseline gap-2">
+            <dt className="shrink-0 rounded-md bg-fg/[0.06] px-1.5 py-0.5 font-mono text-[10.5px] text-ctp-subtext1">{k}</dt>
+            <dd className="text-ctp-overlay1">{v}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }

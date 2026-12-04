@@ -26,6 +26,8 @@ type Props = {
   onSelectRelation: (id: string) => void;
   onExportImage: (f: "png" | "svg") => void;
   onOpenFile: (f: File) => void;
+  onClear: () => void;
+  onSimulate: () => void;
   onClose: () => void;
   sqlRef: React.RefObject<HTMLTextAreaElement | null>;
 };
@@ -57,7 +59,7 @@ export function SidePanel(p: Props) {
 }
 
 // ── SQL ──────────────────────────────────────────────────────────────────
-function SqlTab({ sql, setSql, onApply, onLoadSample, onOpenFile, sqlRef, schema }: Props) {
+function SqlTab({ sql, setSql, onApply, onLoadSample, onOpenFile, onClear, sqlRef, schema }: Props) {
   const deferred = useDeferredValue(sql);
   const parsed = useMemo(() => (deferred.trim() ? parseSql(deferred) : null), [deferred]);
   const gutter = useRef<HTMLDivElement>(null);
@@ -176,7 +178,14 @@ function SqlTab({ sql, setSql, onApply, onLoadSample, onOpenFile, sqlRef, schema
             Agregar
           </button>
         </div>
-        <p className="text-[11px] leading-snug text-ctp-overlay1">PostgreSQL, MySQL, SQLite y SQL Server (incluye dumps). Las tablas que ya existen conservan su posición y color.</p>
+        <div className="flex items-start gap-2">
+          <p className="flex-1 text-[11px] leading-snug text-ctp-overlay1">PostgreSQL, MySQL, SQLite y SQL Server (incluye dumps). Las tablas que ya existen conservan su posición y color.</p>
+          {schema.tables.length > 0 && (
+            <button type="button" onClick={onClear} className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-ctp-overlay1 hover:bg-[#e5484d]/10 hover:text-[#e5484d]">
+              Vaciar diagrama
+            </button>
+          )}
+        </div>
       </div>
     </>
   );
@@ -229,7 +238,7 @@ function TablesTab({ schema, onFocusTable, onSelectRelation }: Props) {
 }
 
 // ── Exportar ─────────────────────────────────────────────────────────────
-function ExportTab({ schema, dialect, setDialect, setSql, setTab, onExportImage }: Props) {
+function ExportTab({ schema, dialect, setDialect, setSql, setTab, onExportImage, onSimulate }: Props) {
   const [format, setFormat] = useState<Format>("sql");
   const text = useMemo(() => {
     if (format === "sql") return toSql(schema, dialect);
@@ -259,6 +268,19 @@ function ExportTab({ schema, dialect, setDialect, setSql, setTab, onExportImage 
           ))}
         </div>
       </div>
+
+      <button
+        type="button"
+        disabled={empty}
+        onClick={onSimulate}
+        className="flex items-center gap-2.5 rounded-xl bg-accent/[0.08] px-3 py-2.5 text-left transition hover:bg-accent/[0.13] active:scale-[0.99] disabled:opacity-40"
+      >
+        <Icon name="dice" className="size-4 shrink-0 text-accent" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[12.5px] font-semibold text-accent">Datos de prueba</span>
+          <span className="block text-[11px] text-ctp-overlay1">INSERT, JSON o CSV que respetan las relaciones</span>
+        </span>
+      </button>
 
       <div className="flex min-h-0 flex-1 flex-col">
         <p className="mb-1.5 text-[11px] font-semibold tracking-wide text-ctp-overlay1 uppercase">Código</p>

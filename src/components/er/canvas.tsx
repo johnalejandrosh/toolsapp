@@ -28,9 +28,9 @@ type Props = {
   onMoveEnd: () => void;
   onLink: (fromTable: string, fromColumn: string, toTable: string, toColumn: string | null) => void;
   onCreateAt: (x: number, y: number) => void;
-  onOpen: (tableId: string) => void;
-  /** Clic en una tabla sin arrastrarla. */
-  onTableClick: (tableId: string) => void;
+  /** Doble clic sobre una tabla o relación: abrir sus propiedades. */
+  onOpen: (s: Selection) => void;
+  onDragChange: (dragging: boolean) => void;
   search: string;
   svgRef: RefObject<SVGSVGElement | null>;
   onSize: (s: { w: number; h: number }) => void;
@@ -171,7 +171,10 @@ export function ErCanvas(p: Props) {
       const dx = e.clientX - d.sx;
       const dy = e.clientY - d.sy;
       if (!d.moved && Math.hypot(dx, dy) < 3) return;
-      if (!d.moved) setDragging("pan");
+      if (!d.moved) {
+        setDragging("pan");
+        p.onDragChange(true);
+      }
       d.moved = true;
       setViewport((v) => ({ ...v, x: d.vx + dx, y: d.vy + dy }));
     } else if (d.kind === "table") {
@@ -181,6 +184,7 @@ export function ErCanvas(p: Props) {
       if (!d.moved) {
         p.onMoveStart();
         setDragging("table");
+        p.onDragChange(true);
       }
       d.moved = true;
       const snap = (n: number) => (e.altKey ? n : Math.round(n / SNAP) * SNAP);
@@ -195,9 +199,9 @@ export function ErCanvas(p: Props) {
     drag.current = null;
     setDragging(null);
     if (!d) return;
+    if (d.kind !== "link" && d.moved) p.onDragChange(false);
     if (d.kind === "pan" && !d.moved) p.onSelect(null);
     if (d.kind === "table" && d.moved) p.onMoveEnd();
-    if (d.kind === "table" && !d.moved) p.onTableClick(d.id);
     if (d.kind === "link") {
       setLink(null);
       const t = targetAt(e.clientX, e.clientY);
@@ -206,10 +210,13 @@ export function ErCanvas(p: Props) {
   };
 
   const onDoubleClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    const el = e.target as Element;
+    // Con setPointerCapture el evento llega al <svg>, no a la tabla: hay que mirar qué hay bajo el cursor
+    const el = document.elementFromPoint(e.clientX, e.clientY) ?? (e.target as Element);
+    if (!e.currentTarget.contains(el)) return;
     const t = el.closest<SVGElement>("[data-table]");
-    if (t) return p.onOpen(t.dataset.table!);
-    if (el.closest("[data-rel]")) return;
+    if (t) return p.onOpen({ kind: "table", id: t.dataset.table! });
+    const rel = el.closest<SVGElement>("[data-rel]");
+    if (rel) return p.onOpen({ kind: "relation", id: rel.dataset.rel! });
     const w = world(e.clientX, e.clientY);
     p.onCreateAt(w.x, w.y);
   };

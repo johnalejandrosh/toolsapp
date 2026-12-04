@@ -319,6 +319,16 @@ const paths = {
       <path d="m13.5 6.5 4 4" />
     </>
   ),
+  dice: (
+    <>
+      <rect x="4" y="4" width="16" height="16" rx="3.5" />
+      <circle cx="9" cy="9" r="0.9" fill="currentColor" />
+      <circle cx="15" cy="9" r="0.9" fill="currentColor" />
+      <circle cx="12" cy="12" r="0.9" fill="currentColor" />
+      <circle cx="9" cy="15" r="0.9" fill="currentColor" />
+      <circle cx="15" cy="15" r="0.9" fill="currentColor" />
+    </>
+  ),
 } as const;
 
 export type IconName = keyof typeof paths;

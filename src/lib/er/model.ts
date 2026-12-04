@@ -12,6 +12,8 @@ export type Column = {
   unique: boolean;
   autoIncrement: boolean;
   default?: string;
+  /** Expresión de un CHECK que solo usa esta columna, p. ej. `estrellas BETWEEN 1 AND 5`. */
+  check?: string;
   comment?: string;
 };
 

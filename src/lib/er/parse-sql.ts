@@ -215,7 +215,9 @@ function join(toks: Tok[]) {
   for (const t of toks) {
     const v = t.k === "q" ? (/^[A-Za-z_][\w]*$/.test(t.v) ? t.v : `"${t.v}"`) : t.v;
     const noSpaceBefore = t.k === "p" && ["(", ")", ",", ".", "::", "[", "]"].includes(t.v);
-    const noSpaceAfterPrev = prev && prev.k === "p" && ["(", ".", "::", "["].includes(prev.v);
+    // Operadores de dos caracteres (>=, <=, <>, !=) llegan como dos tokens
+    const opPair = prev && prev.k === "p" && t.k === "p" && "<>!".includes(prev.v) && "=>".includes(t.v);
+    const noSpaceAfterPrev = opPair || (prev && prev.k === "p" && ["(", ".", "::", "["].includes(prev.v));
     if (s && !noSpaceBefore && !noSpaceAfterPrev) s += " ";
     s += v;
     if (t.k === "p" && t.v === ",") s += " ";
@@ -223,6 +225,17 @@ function join(toks: Tok[]) {
   }
   return s.replace(/ ,/g, ",").replace(/,\s+\)/g, ")").replace(/\s+/g, " ").trim();
 }
+
+/** Texto de un grupo entre paréntesis: `(a > 0 AND b IN ('x', 'y'))` → `a > 0 AND b IN('x', 'y')`. */
+const groupText = (c: Cur) =>
+  c
+    .group()
+    .map(join)
+    .join(", ")
+    .replace(/\b(IN|AND|OR|NOT)\(/gi, "$1 (");
+
+/** Une dos condiciones CHECK sobre la misma columna. */
+const andCheck = (a: string | undefined, b: string) => (a ? `(${a}) AND (${b})` : b);
 
 const unquote = (s: string) => {
   const m = /^[NEe]?'([\s\S]*)'$/.exec(s);
@@ -327,8 +340,10 @@ export function parseSql(src: string): ParseResult {
       } else if (c.is("REFERENCES")) {
         const fk = readReferences(c, t.name, [col.name], undefined, line);
         if (fk) fks.push(fk);
-      } else if (c.eat("CHECK")) c.skipGroup();
-      else if (c.eat("CONSTRAINT")) c.next();
+      } else if (c.eat("CHECK")) {
+        const chk = groupText(c);
+        if (chk) col.check = andCheck(col.check, chk);
+      } else if (c.eat("CONSTRAINT")) c.next();
       else if (c.eat("AUTO_INCREMENT") || c.eat("AUTOINCREMENT")) col.autoIncrement = true;
       else if (c.eat("IDENTITY")) {
         col.autoIncrement = true;
@@ -391,7 +406,19 @@ export function parseSql(src: string): ParseResult {
       }
       return true;
     }
-    if (c.eat("CHECK") || c.eat("EXCLUDE")) return true;
+    if (c.eat("CHECK")) {
+      // Solo se conserva si menciona una sola columna (así se puede mostrar y respetar al simular datos)
+      const from = c.i;
+      const chk = groupText(c);
+      const toks = c.t.slice(from, c.i);
+      const used = new Set(toks.filter(isIdent).map((k) => findCol(t, k.v)).filter((x): x is Column => !!x));
+      if (chk && used.size === 1) {
+        const col = [...used][0];
+        col.check = andCheck(col.check, chk);
+      }
+      return true;
+    }
+    if (c.eat("EXCLUDE")) return true;
     if (name !== undefined) return true; // CONSTRAINT desconocida
     // MySQL: KEY/INDEX/FULLTEXT/SPATIAL nombre (cols)
     // (una columna llamada `key varchar(10)` no cuenta: tras el paréntesis viene un número, no un nombre)

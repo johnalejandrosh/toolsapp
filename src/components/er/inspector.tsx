@@ -56,7 +56,13 @@ export function Inspector({ api, selection, focusName, onClose }: { api: Api; se
     <aside
       key={selection?.kind + (table?.id ?? rel?.id ?? "")}
       className="absolute top-3 right-3 bottom-3 z-20 flex w-[min(340px,calc(100%-24px))] animate-drop flex-col overflow-hidden rounded-2xl border border-[var(--win-line)] bg-ctp-base/95 shadow-2xl backdrop-blur-xl"
-      onKeyDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          (document.activeElement as HTMLElement | null)?.blur();
+          onClose();
+        }
+      }}
     >
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--win-line)] px-4">
         <Icon name={table ? "table" : "link"} className="size-4 text-accent" />
@@ -344,6 +350,16 @@ function ColumnRow({
               <input value={c.comment ?? ""} onChange={(e) => up({ comment: e.target.value || undefined })} {...editProps(api)} placeholder="Opcional" className={inputCls} />
             </Field>
           </div>
+          <Field label="Check">
+            <input
+              value={c.check ?? ""}
+              onChange={(e) => up({ check: e.target.value || undefined })}
+              {...editProps(api)}
+              placeholder={`${c.name} > 0  ·  ${c.name} IN ('a', 'b')`}
+              spellCheck={false}
+              className={`${inputCls} font-mono text-[11.5px]`}
+            />
+          </Field>
           {fk && target && (
             <button type="button" onClick={() => api.onSelect({ kind: "relation", id: fk.id })} className="flex w-full items-center gap-1.5 rounded-lg bg-accent/[0.08] px-2.5 py-1.5 text-left text-[11.5px] text-accent hover:bg-accent/[0.12]">
               <Icon name="link" className="size-3.5" />
