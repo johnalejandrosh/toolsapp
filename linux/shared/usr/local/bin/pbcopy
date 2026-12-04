@@ -1,0 +1,3 @@
+#!/bin/sh
+# En el navegador el portapapeles llega por OSC 52 (set-clipboard on); esto solo consume la entrada.
+cat >/dev/null

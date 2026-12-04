@@ -1,0 +1,6 @@
+{
+  "memoryMB": 128,
+  "vgaMemoryMB": 2,
+  "cmdline": "rw root=host9p rootfstype=9p rootflags=trans=virtio,cache=loose modules=virtio_pci tsc=reliable quiet",
+  "out": "linux"
+}

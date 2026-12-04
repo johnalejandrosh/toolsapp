@@ -1,0 +1,15 @@
+#!/bin/sh
+# Canal de control con el navegador por el segundo puerto serie (ttyS1).
+#   size <filas> <columnas>  → ajusta el tamaño de la terminal (tmux se redimensiona)
+#   time <epoch>             → sincroniza el reloj (al restaurar un snapshot la hora queda vieja)
+stty -F /dev/ttyS1 115200 raw -echo 2>/dev/null
+exec 3<>/dev/ttyS1
+echo ready >&3
+while read -r cmd a b <&3; do
+  b=$(printf '%s' "$b" | tr -d '\r')
+  case "$cmd" in
+    size) [ -n "$a" ] && [ -n "$b" ] && stty -F /dev/ttyS0 rows "$a" cols "$b" 2>/dev/null ;;
+    time) date -s "@${a%%[!0-9]*}" >/dev/null 2>&1 ;;
+    ping) echo pong >&3 ;;
+  esac
+done

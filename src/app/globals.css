@@ -1,0 +1,459 @@
+@import "tailwindcss";
+
+/* `light:` aplica solo en tema claro (salvo dentro de un bloque que fuerce data-theme="dark") */
+@custom-variant light (&:where([data-theme="light"], [data-theme="light"] *):not(:where([data-theme="dark"] *)));
+
+/*
+ * Tokens. Los nombres ctp-* se conservan para todo el código existente,
+ * pero ahora los valores siguen la estética de un escritorio GNOME/Yaru.
+ * `ctp-mauve` = color de acento del sistema (elegible en Configuración).
+ */
+@theme {
+  --color-ctp-crust: #1e1e1e;
+  --color-ctp-mantle: #242424;
+  --color-ctp-base: #303030;
+  --color-ctp-surface0: #3a3a3a;
+  --color-ctp-surface1: #484848;
+  --color-ctp-surface2: #5a5a5a;
+  --color-ctp-overlay0: #7a7a7a;
+  --color-ctp-overlay1: #9a9a9a;
+  --color-ctp-overlay2: #b0b0b0;
+  --color-ctp-subtext0: #c4c4c4;
+  --color-ctp-subtext1: #dcdcdc;
+  --color-ctp-text: #f6f5f4;
+  --color-ctp-lavender: #8ca5ff;
+  --color-ctp-blue: #62a0ea;
+  --color-ctp-sapphire: #4fb7d9;
+  --color-ctp-sky: #5bc8f5;
+  --color-ctp-teal: #2ec2b3;
+  --color-ctp-green: #57e389;
+  --color-ctp-yellow: #f8e45c;
+  --color-ctp-peach: #ffa348;
+  --color-ctp-maroon: #ff7b63;
+  --color-ctp-red: #f66151;
+  --color-ctp-mauve: var(--os-accent);
+  --color-ctp-pink: #f48fb1;
+  --color-ctp-flamingo: #f5a7b8;
+  --color-ctp-rosewater: #fbc4ab;
+
+  --color-ink: #2a2a2a;
+  --color-fg: #ffffff;
+  --color-accent: var(--os-accent);
+
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --animate-rise: rise 0.5s var(--ease-out-expo) both;
+  --animate-pop: pop 0.3s var(--ease-spring) both;
+  --animate-blink: blink 1.1s steps(1) infinite;
+  --animate-flash: flash 1.2s var(--ease-out-expo) both;
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-win-open: win-open 0.28s var(--ease-out-expo) both;
+  --animate-fade: fade 0.2s ease-out both;
+  --animate-drop: drop 0.22s var(--ease-out-expo) both;
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+    filter: blur(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--os-accent) 60%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 14px transparent;
+  }
+}
+@keyframes float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -6%, 0) scale(1.05);
+  }
+}
+@keyframes win-open {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.98);
+  }
+}
+/* Cripto: carácter que cambió en un hash */
+@keyframes char-flash {
+  0% {
+    color: var(--os-accent);
+    background: color-mix(in oklab, var(--os-accent) 28%, transparent);
+  }
+}
+/* Cripto: bits de entropía que titilan */
+@keyframes bit-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+/* Diagrama ER: tablas que aparecen y relaciones activas */
+.er-enter {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pop 0.32s var(--ease-spring) both;
+}
+.er-flow {
+  animation: er-dash 0.9s linear infinite;
+}
+@keyframes er-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+@keyframes boot-bar {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+@keyframes boot-dot {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ── Temas ─────────────────────────────────────────────────────────── */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ctp-crust: #0e0e10;
+  --color-ctp-mantle: #18181b;
+  --color-ctp-base: #1f1f23;
+  --color-ctp-surface0: #2a2a2f;
+  --color-ctp-surface1: #36363c;
+  --color-ctp-surface2: #46464d;
+  --color-ctp-overlay0: #6b6b74;
+  --color-ctp-overlay1: #8e8e98;
+  --color-ctp-overlay2: #a9a9b2;
+  --color-ctp-subtext0: #c4c4cc;
+  --color-ctp-subtext1: #dcdce2;
+  --color-ctp-text: #f4f4f6;
+  --color-ctp-blue: #7aa7ff;
+  --color-ctp-green: #4ade80;
+  --color-ctp-yellow: #fcd34d;
+  --color-ctp-peach: #fb923c;
+  --color-ctp-red: #f87171;
+  --color-ctp-teal: #2dd4bf;
+  --color-ink: #1b1b1f;
+  --color-fg: #ffffff;
+  --keycap-depth: 0.35;
+  --glass: rgb(24 24 28 / 0.72);
+  --glass-strong: rgb(24 24 28 / 0.9);
+  --glass-line: rgb(255 255 255 / 0.09);
+  --win-line: rgb(255 255 255 / 0.08);
+  --win-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), 0 10px 30px -14px rgb(0 0 0 / 0.6);
+  --win-shadow-active: 0 0 0 1px rgb(0 0 0 / 0.5), 0 30px 80px -20px rgb(0 0 0 / 0.85);
+  --inactive-filter: brightness(0.86) saturate(0.85);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --color-ctp-crust: #e6e6ea;
+  --color-ctp-mantle: #f5f5f7;
+  --color-ctp-base: #ffffff;
+  --color-ctp-surface0: #ececf0;
+  --color-ctp-surface1: #dfdfe5;
+  --color-ctp-surface2: #cdcdd4;
+  --color-ctp-overlay0: #a1a1aa;
+  --color-ctp-overlay1: #71717a;
+  --color-ctp-overlay2: #52525b;
+  --color-ctp-subtext0: #3f3f46;
+  --color-ctp-subtext1: #27272a;
+  --color-ctp-text: #18181b;
+  --color-ctp-blue: #2563eb;
+  --color-ctp-green: #16a34a;
+  --color-ctp-yellow: #b45309;
+  --color-ctp-peach: #ea580c;
+  --color-ctp-red: #dc2626;
+  --color-ctp-teal: #0d9488;
+  --color-ink: #fcfcfd;
+  --color-fg: #000000;
+  --keycap-depth: 0.08;
+  --glass: rgb(250 250 252 / 0.72);
+  --glass-strong: rgb(250 250 252 / 0.92);
+  --glass-line: rgb(0 0 0 / 0.07);
+  --win-line: rgb(0 0 0 / 0.07);
+  --win-shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 10px 28px -14px rgb(0 0 0 / 0.25);
+  --win-shadow-active: 0 0 0 1px rgb(0 0 0 / 0.1), 0 30px 70px -20px rgb(0 0 0 / 0.45);
+  --inactive-filter: brightness(0.97) saturate(0.8);
+}
+
+/* Colores de acento (Configuración → Apariencia) */
+:root {
+  --os-accent: #6366f1;
+}
+[data-accent="indigo"] {
+  --os-accent: #6366f1;
+}
+[data-accent="blue"] {
+  --os-accent: #3b82f6;
+}
+[data-accent="teal"] {
+  --os-accent: #14b8a6;
+}
+[data-accent="green"] {
+  --os-accent: #22a55b;
+}
+[data-accent="yellow"] {
+  --os-accent: #d99a06;
+}
+[data-accent="orange"] {
+  --os-accent: #f26b3a;
+}
+[data-accent="red"] {
+  --os-accent: #e5484d;
+}
+[data-accent="pink"] {
+  --os-accent: #e5539b;
+}
+[data-accent="purple"] {
+  --os-accent: #8b5cf6;
+}
+[data-accent="graphite"] {
+  --os-accent: #71717a;
+}
+
+/* ── Fondos de escritorio (composiciones originales en CSS) ─────────── */
+.wp-bruma {
+  background:
+    radial-gradient(55% 65% at 12% 18%, #a5b4fc 0%, transparent 62%),
+    radial-gradient(50% 60% at 88% 22%, #f0abfc 0%, transparent 60%),
+    radial-gradient(65% 70% at 72% 105%, #fdba74 0%, transparent 60%),
+    radial-gradient(45% 55% at 25% 95%, #67e8f9 0%, transparent 60%),
+    linear-gradient(160deg, #7c7ce6, #9d7bea 55%, #c38fe0);
+}
+.wp-aurora {
+  background:
+    radial-gradient(70% 90% at 95% 105%, #22d3ee 0%, transparent 60%),
+    radial-gradient(60% 70% at 0% 0%, #6366f1 0%, transparent 65%),
+    radial-gradient(50% 50% at 55% 45%, rgb(16 185 129 / 0.35) 0%, transparent 70%),
+    conic-gradient(from 210deg at 70% 60%, #0b1030, #1e1b6b, #071226, #153a5c, #0b1030);
+}
+.wp-noche {
+  background:
+    radial-gradient(60% 80% at 100% 0%, #3584e4 0%, transparent 60%),
+    radial-gradient(70% 70% at 0% 100%, #9141ac 0%, transparent 60%),
+    radial-gradient(40% 40% at 50% 50%, rgb(99 102 241 / 0.35) 0%, transparent 70%),
+    linear-gradient(160deg, #0b1026, #1a1446 55%, #0b1026);
+}
+.wp-bosque {
+  background:
+    radial-gradient(60% 80% at 0% 0%, #2190a4 0%, transparent 60%),
+    radial-gradient(70% 70% at 100% 100%, #3a944a 0%, transparent 60%),
+    radial-gradient(40% 40% at 60% 40%, rgb(46 194 179 / 0.3) 0%, transparent 70%),
+    linear-gradient(200deg, #0c1f1c, #0f2f2a 55%, #08140f);
+}
+.wp-amanecer {
+  background:
+    radial-gradient(60% 80% at 100% 100%, #ff7b63 0%, transparent 60%),
+    radial-gradient(60% 70% at 0% 0%, #f6d365 0%, transparent 60%),
+    radial-gradient(50% 50% at 60% 40%, rgb(213 97 153 / 0.45) 0%, transparent 70%),
+    linear-gradient(135deg, #fde2d4, #fbc2c2 50%, #f9d9a8);
+}
+.wp-grafito {
+  background:
+    radial-gradient(55% 70% at 85% 100%, color-mix(in oklab, var(--os-accent) 55%, transparent) 0%, transparent 65%),
+    radial-gradient(45% 60% at 10% 0%, rgb(255 255 255 / 0.08) 0%, transparent 70%),
+    linear-gradient(160deg, #2b2b2b, #1a1a1a 60%, #111);
+}
+
+/* Grano sutil sobre el fondo: le quita el aspecto "plano digital" */
+.wallpaper-grain::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.wp-montanas {
+  background: url(/wallpapers/montanas.svg) center / cover, #1a0b2e;
+}
+.wp-ondas {
+  background: url(/wallpapers/ondas.svg) center / cover, #0b1a3a;
+}
+.wp-dunas {
+  background: url(/wallpapers/dunas.svg) center / cover, #f7a76c;
+}
+.wp-cosmos {
+  background: url(/wallpapers/cosmos.svg) center / cover, #060915;
+}
+.wp-geometrico {
+  background: url(/wallpapers/geometrico.svg) center / cover, #7b3fa0;
+}
+
+/* Símbolos de powerline / Nerd Font para la terminal (subconjunto, ~50 KB; solo se descarga al usarse) */
+@font-face {
+  font-family: "Toolbox Symbols";
+  src: url(/v86/symbols-nerd-font.woff2) format("woff2");
+  font-display: block;
+  unicode-range: U+E000-F8FF, U+F0000-FFFFD;
+}
+
+/* ── Base ───────────────────────────────────────────────────────────── */
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+
+body {
+  color: var(--color-ctp-text);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01", "cv11";
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--os-accent) 35%, transparent);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--color-fg) 22%, transparent) transparent;
+}
+
+/* Keycap */
+.keycap {
+  box-shadow:
+    inset 0 -2px 0 rgb(0 0 0 / var(--keycap-depth, 0.35)),
+    inset 0 1px 0 rgb(255 255 255 / 0.06);
+  transition:
+    transform 0.12s var(--ease-out-expo),
+    box-shadow 0.12s,
+    background-color 0.2s,
+    color 0.2s;
+}
+
+/* Cambio de tema suave */
+html.theme-switching,
+html.theme-switching * {
+  transition:
+    background-color 0.3s ease,
+    border-color 0.3s ease,
+    color 0.3s ease !important;
+}
+
+/* Vidrio: barra, paneles y menús del sistema (siguen el tema claro/oscuro) */
+@utility glass {
+  background: var(--glass);
+  color: var(--color-ctp-text);
+  backdrop-filter: blur(30px) saturate(1.7);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+  box-shadow:
+    0 0 0 1px var(--glass-line),
+    inset 0 1px 0 rgb(255 255 255 / 0.06),
+    0 20px 50px -16px rgb(0 0 0 / 0.45);
+}
+@utility glass-strong {
+  background: var(--glass-strong);
+  color: var(--color-ctp-text);
+  backdrop-filter: blur(30px) saturate(1.7);
+  -webkit-backdrop-filter: blur(30px) saturate(1.7);
+  box-shadow:
+    0 0 0 1px var(--glass-line),
+    0 24px 60px -16px rgb(0 0 0 / 0.5);
+}
+
+/* Ventanas: transición de geometría solo cuando no se arrastra */
+.os-window {
+  box-shadow: var(--win-shadow);
+}
+/* Foco claro: la ventana activa lleva borde de acento y sombra mayor; las demás se atenúan */
+.os-window[data-active="true"] {
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--os-accent) 45%, transparent),
+    var(--win-shadow-active);
+}
+.os-window-inner {
+  transition: filter 0.2s ease;
+}
+.os-window[data-active="false"]:not([data-expose="true"]) .os-window-inner {
+  filter: var(--inactive-filter);
+}
+/* Vista de ventanas: contorno al pasar el mouse (compensa la escala) */
+.expose-pick:hover {
+  outline: calc(3px / var(--s, 1)) solid var(--os-accent);
+  outline-offset: calc(5px / var(--s, 1));
+  border-radius: inherit;
+}
+.os-window[data-animate="true"] {
+  transition:
+    left 0.24s var(--ease-out-expo),
+    top 0.24s var(--ease-out-expo),
+    width 0.24s var(--ease-out-expo),
+    height 0.24s var(--ease-out-expo),
+    transform 0.22s var(--ease-out-expo),
+    opacity 0.18s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* fin. */
