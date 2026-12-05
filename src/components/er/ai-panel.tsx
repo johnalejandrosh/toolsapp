@@ -2,17 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/ui/icons";
-import { AI_LIMITS, type AiRequest, type AiResponse, type AiTurn } from "@/lib/er/ai";
+import { AI_LIMITS, PROVIDERS, type AiRequest, type AiResponse, type AiTurn, type KeyStatus, type Provider } from "@/lib/er/ai";
 import type { Dialect } from "@/lib/er/model";
+import { Segmented } from "./ui";
 
 /**
- * Chat con la IA para crear y editar el diagrama. La API key la pone el usuario
- * y queda solo en la memoria del servidor (ver /api/er-ai/key).
+ * Chat con la IA (Claude u OpenAI) para crear y editar el diagrama. Las API keys
+ * las pone el usuario y quedan solo en la memoria del servidor (ver /api/er-ai/key).
  */
 
 export type AiMessage = AiTurn & { id: number; changed?: boolean; error?: boolean };
-
-type KeyState = { status: "loading" } | { status: "missing" } | { status: "ready"; hint: string };
 
 const IDEAS_EMPTY = [
   "Crea el modelo de una tienda online con clientes, productos, pedidos y pagos",
@@ -25,6 +24,20 @@ const IDEAS_EDIT = [
   "Agrega las relaciones que falten",
   "Explícame cómo se relacionan las tablas",
 ];
+
+const providerName = (p: Provider) => PROVIDERS.find((x) => x.id === p)!.short;
+
+async function keyApi(method: "GET" | "PATCH" | "DELETE", body?: object, query = ""): Promise<KeyStatus> {
+  const res = await fetch(`/api/er-ai/key${query}`, {
+    method,
+    cache: "no-store",
+    headers: body ? { "content-type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data?.error ?? "Error");
+  return data as KeyStatus;
+}
 
 let seq = 0;
 
@@ -48,7 +61,10 @@ export function AiPanel({
   onUndo: () => void;
   onClose: () => void;
 }) {
-  const [key, setKey] = useState<KeyState>({ status: "loading" });
+  /** null mientras carga. */
+  const [keys, setKeys] = useState<KeyStatus | null>(null);
+  /** Proveedor cuyo formulario de key se muestra (para agregar una segunda key). */
+  const [adding, setAdding] = useState<Provider | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const abort = useRef<AbortController | null>(null);
@@ -56,10 +72,9 @@ export function AiPanel({
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
-    fetch("/api/er-ai/key", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d: { configured: boolean; hint?: string }) => setKey(d.configured ? { status: "ready", hint: d.hint ?? "" } : { status: "missing" }))
-      .catch(() => setKey({ status: "missing" }));
+    keyApi("GET")
+      .then(setKeys)
+      .catch(() => setKeys({ active: null, providers: {} }));
     return () => abort.current?.abort();
   }, []);
 
@@ -67,15 +82,35 @@ export function AiPanel({
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, busy]);
 
+  const active = keys?.active ?? null;
+  const showForm = keys !== null && (!active || adding !== null);
+
   useEffect(() => {
-    if (key.status === "ready") inputRef.current?.focus();
-  }, [key.status]);
+    if (active && !adding) inputRef.current?.focus();
+  }, [active, adding]);
 
   const push = (m: Omit<AiMessage, "id">) => setMessages((list) => [...list, { ...m, id: ++seq }]);
 
+  const update = async (method: "PATCH" | "DELETE", body?: object, query?: string) => {
+    try {
+      setKeys(await keyApi(method, body, query));
+    } catch (e) {
+      push({ role: "assistant", text: e instanceof Error ? e.message : "No se pudo actualizar.", error: true });
+    }
+  };
+
+  /** Cambia de proveedor: si ya tiene key la activa; si no, pide la key. */
+  const pickProvider = (p: Provider) => {
+    if (busy) return;
+    if (keys?.providers[p]) {
+      setAdding(null);
+      if (p !== active) update("PATCH", { active: p });
+    } else setAdding(p);
+  };
+
   const send = async (text: string) => {
     const q = text.trim();
-    if (!q || busy || key.status !== "ready") return;
+    if (!q || busy || !active) return;
     if (q.length > AI_LIMITS.message) return push({ role: "assistant", text: `El mensaje es muy largo (máximo ${AI_LIMITS.message} caracteres).`, error: true });
     setDraft("");
     const turns: AiTurn[] = [...messages.filter((m) => !m.error).map(({ role, text }) => ({ role, text })), { role: "user", text: q }];
@@ -92,7 +127,7 @@ export function AiPanel({
       });
       const data = (await res.json()) as AiResponse;
       if (!data.ok) {
-        if (data.needsKey) setKey({ status: "missing" });
+        if (data.needsKey) keyApi("GET").then(setKeys).catch(() => {});
         push({ role: "assistant", text: data.error, error: true });
       } else if (data.changed) {
         const ok = onApply(data.sql);
@@ -108,6 +143,7 @@ export function AiPanel({
 
   const lastChange = [...messages].reverse().find((m) => m.changed)?.id;
   const ideas = hasTables ? IDEAS_EDIT : IDEAS_EMPTY;
+  const current = active ? keys?.providers[active] : undefined;
 
   return (
     <aside
@@ -122,7 +158,7 @@ export function AiPanel({
           <Icon name="sparkle" className="size-3.5" />
         </span>
         <p className="flex-1 text-[13px] font-semibold">Asistente IA</p>
-        {key.status === "ready" && messages.length > 0 && (
+        {active && !adding && messages.length > 0 && (
           <button type="button" onClick={() => setMessages(() => [])} disabled={busy} title="Nueva conversación" className="rounded-md px-1.5 py-1 text-[11.5px] text-ctp-overlay1 hover:bg-fg/[0.06] hover:text-ctp-text disabled:opacity-40">
             Nueva
           </button>
@@ -132,9 +168,41 @@ export function AiPanel({
         </button>
       </header>
 
-      {key.status === "loading" && <div className="flex-1" />}
-      {key.status === "missing" && <KeyForm onSaved={(hint) => setKey({ status: "ready", hint })} />}
-      {key.status === "ready" && (
+      {keys && (active || adding) && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--win-line)] px-3 py-2">
+          <Segmented size="xs" value={(adding ?? active)!} onChange={pickProvider} options={PROVIDERS.map((p) => ({ id: p.id, label: keys.providers[p.id] ? p.short : `${p.short} +` }))} />
+          {!adding && active === "openai" && current?.models && (
+            <select
+              value={current.model}
+              onChange={(e) => update("PATCH", { model: e.target.value })}
+              disabled={busy}
+              title="Modelo de OpenAI"
+              className="h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md bg-fg/[0.06] px-1.5 text-[11px] text-ctp-subtext1 outline-none"
+            >
+              {current.models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
+      {keys === null && <div className="flex-1" />}
+      {showForm && (
+        <KeyForm
+          key={adding ?? "first"}
+          initial={adding ?? "anthropic"}
+          fixed={adding !== null}
+          onCancel={active ? () => setAdding(null) : undefined}
+          onSaved={(s) => {
+            setKeys(s);
+            setAdding(null);
+          }}
+        />
+      )}
+      {!showForm && active && (
         <>
           <div ref={listRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
             {!messages.length && (
@@ -161,7 +229,7 @@ export function AiPanel({
                     <span key={i} className="size-1.5 animate-pulse rounded-full bg-accent" style={{ animationDelay: `${i * 160}ms` }} />
                   ))}
                 </span>
-                Pensando el modelo…
+                {providerName(active)} está pensando el modelo…
               </div>
             )}
           </div>
@@ -199,7 +267,15 @@ export function AiPanel({
                 </button>
               )}
             </div>
-            <KeyFooter hint={key.hint} onForget={() => setKey({ status: "missing" })} />
+            <div className="mt-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-ctp-overlay0">
+              <Icon name="lock" className="size-3" />
+              <span className="flex-1 truncate">
+                Key de {providerName(active)} {current?.hint} en memoria del servidor
+              </span>
+              <button type="button" onClick={() => update("DELETE", undefined, `?provider=${active}`)} disabled={busy} className="shrink-0 rounded px-1 hover:bg-fg/[0.06] hover:text-ctp-text disabled:opacity-40">
+                Quitar key
+              </button>
+            </div>
           </form>
         </>
       )}
@@ -233,21 +309,23 @@ function Bubble({ m, canUndo, onUndo }: { m: AiMessage; canUndo: boolean; onUndo
   );
 }
 
-function KeyForm({ onSaved }: { onSaved: (hint: string) => void }) {
+function KeyForm({ initial, fixed, onSaved, onCancel }: { initial: Provider; fixed: boolean; onSaved: (s: KeyStatus) => void; onCancel?: () => void }) {
+  const [provider, setProvider] = useState<Provider>(initial);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const info = PROVIDERS.find((p) => p.id === provider)!;
 
   const save = async () => {
     if (!value.trim() || saving) return;
     setSaving(true);
     setError("");
     try {
-      const res = await fetch("/api/er-ai/key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ apiKey: value }) });
-      const data = (await res.json()) as { configured?: boolean; hint?: string; error?: string };
-      if (res.ok && data.configured) {
+      const res = await fetch("/api/er-ai/key", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ provider, apiKey: value }) });
+      const data = (await res.json()) as KeyStatus & { error?: string };
+      if (res.ok && data.active) {
         setValue("");
-        onSaved(data.hint ?? "");
+        onSaved(data);
       } else setError(data.error ?? "No se pudo guardar la key.");
     } catch {
       setError("No se pudo contactar al servidor.");
@@ -267,46 +345,46 @@ function KeyForm({ onSaved }: { onSaved: (hint: string) => void }) {
       <div className="grid size-11 place-items-center rounded-2xl bg-accent/10 text-accent">
         <Icon name="key" className="size-5" />
       </div>
-      <h3 className="mt-3 text-[14px] font-semibold tracking-tight">Conecta tu API key de Anthropic</h3>
-      <p className="mt-1 text-[12px] leading-relaxed text-ctp-subtext1">El asistente usa Claude con tu propia key. Créala en console.anthropic.com → API Keys.</p>
+      <h3 className="mt-3 text-[14px] font-semibold tracking-tight">Conecta tu API key</h3>
+      <p className="mt-1 text-[12px] leading-relaxed text-ctp-subtext1">El asistente funciona con Claude o con OpenAI usando tu propia key. Créala en {info.console}.</p>
+      {!fixed && (
+        <div className="mt-3">
+          <Segmented
+            value={provider}
+            onChange={(p) => {
+              setProvider(p);
+              setError("");
+            }}
+            options={PROVIDERS.map((p) => ({ id: p.id, label: p.label }))}
+          />
+        </div>
+      )}
       <input
         type="password"
         value={value}
         onChange={(e) => setValue(e.target.value)}
-        placeholder="sk-ant-…"
+        placeholder={info.placeholder}
+        aria-label={`API key de ${info.label}`}
         autoComplete="off"
         spellCheck={false}
         autoFocus
         className="mt-3 h-9 w-full rounded-lg border border-fg/[0.1] bg-ctp-mantle px-2.5 font-mono text-[12px] outline-none placeholder:text-ctp-overlay0 focus:border-accent"
       />
       {error && <p className="mt-2 text-[11.5px] leading-snug text-[#e5484d]">{error}</p>}
-      <button type="submit" disabled={!value.trim() || saving} className="mt-3 h-9 w-full rounded-lg bg-accent text-[12.5px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40">
-        {saving ? "Verificando…" : "Guardar y empezar"}
-      </button>
+      <div className="mt-3 flex gap-2">
+        {onCancel && (
+          <button type="button" onClick={onCancel} className="h-9 rounded-lg bg-fg/[0.06] px-3 text-[12.5px] font-medium hover:bg-fg/[0.1]">
+            Cancelar
+          </button>
+        )}
+        <button type="submit" disabled={!value.trim() || saving} className="h-9 flex-1 rounded-lg bg-accent text-[12.5px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98] disabled:opacity-40">
+          {saving ? "Verificando…" : `Guardar key de ${info.short}`}
+        </button>
+      </div>
       <div className="mt-4 flex gap-2 rounded-xl bg-fg/[0.04] p-2.5 text-[11.5px] leading-snug text-ctp-overlay1">
         <Icon name="lock" className="mt-0.5 size-3.5 shrink-0" />
         <p>La key queda solo en la memoria del servidor mientras la uses. No se guarda en archivos, variables de entorno ni en este navegador, y nunca vuelve a mostrarse. Si el servidor se reinicia o pasan 8 horas sin usarla, tendrás que pegarla de nuevo.</p>
       </div>
     </form>
-  );
-}
-
-function KeyFooter({ hint, onForget }: { hint: string; onForget: () => void }) {
-  const forget = async () => {
-    try {
-      await fetch("/api/er-ai/key", { method: "DELETE" });
-    } catch {}
-    onForget();
-  };
-  return (
-    <div className="mt-1.5 flex items-center gap-1.5 px-1 text-[10.5px] text-ctp-overlay0">
-      <Icon name="lock" className="size-3" />
-      <span className="flex-1 truncate">
-        Key {hint} en memoria del servidor · Enter envía, Shift+Enter salto de línea
-      </span>
-      <button type="button" onClick={forget} className="shrink-0 rounded px-1 hover:bg-fg/[0.06] hover:text-ctp-text">
-        Quitar key
-      </button>
-    </div>
   );
 }
