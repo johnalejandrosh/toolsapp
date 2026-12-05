@@ -5,8 +5,10 @@ import { notify } from "@/components/os/events";
 import { Icon } from "@/components/ui/icons";
 import { autoLayout, type Positions } from "@/lib/er/layout";
 import { addRelation, bounds, duplicateTable, EMPTY, freeName, newTable, relationLabel, removeTable, suggestRelations, TABLE_COLORS, tableById, type Dialect, type Schema } from "@/lib/er/model";
+import { toSql } from "@/lib/er/generate";
 import { parseSql } from "@/lib/er/parse-sql";
 import { SAMPLES } from "@/lib/er/samples";
+import { AiPanel, type AiMessage } from "./ai-panel";
 import { ErCanvas, MAX_K, MIN_K, Minimap, type Selection, type Viewport } from "./canvas";
 import { DataSim } from "./data-sim";
 import { exportImage } from "./export-image";
@@ -89,6 +91,8 @@ export function ErApp() {
   const [search, setSearch] = useState("");
   const [focusName, setFocusName] = useState(0);
   const [suggestOpen, setSuggestOpen] = useState(false);
+  const [ai, setAi] = useState(false);
+  const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
   const [, setFontsReady] = useState(0);
   const svgRef = useRef<SVGSVGElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -220,6 +224,7 @@ export function ErApp() {
     end();
     setSelection(s);
     setInspector(true);
+    setAi(false);
     setSuggestOpen(false);
     setHelp(false);
     if (s.kind === "table") revealTable(s.id);
@@ -288,6 +293,43 @@ export function ErApp() {
     requestAnimationFrame(() => fitTo(next));
     const w = res.warnings.length;
     notify(`Diagrama: ${res.schema.tables.length} tablas y ${res.schema.relations.length} relaciones${w ? ` · ${w} aviso${w > 1 ? "s" : ""}` : ""}`);
+  };
+
+  /** Aplica el SQL completo que devolvió la IA: conserva posición, color y comentarios por nombre de tabla. */
+  const applyAi = (text: string) => {
+    const res = parseSql(text);
+    if (!res.schema.tables.length) return false;
+    const old = new Map(schema.tables.map((t) => [t.name.toLowerCase(), t]));
+    // SQLite y SQL Server no escriben comentarios en el SQL: se recuperan del diagrama anterior
+    const keepComments = dialect === "sqlite" || dialect === "sqlserver";
+    const tables = res.schema.tables.map((t) => {
+      const o = old.get(t.name.toLowerCase());
+      if (!o) return t;
+      const cols = keepComments ? new Map(o.columns.map((c) => [c.name.toLowerCase(), c.comment])) : null;
+      return {
+        ...t,
+        x: o.x,
+        y: o.y,
+        color: o.color,
+        comment: t.comment ?? (keepComments ? o.comment : undefined),
+        columns: cols ? t.columns.map((c) => (c.comment ? c : { ...c, comment: cols.get(c.name.toLowerCase()) })) : t.columns,
+      };
+    });
+    const next = place({ tables, relations: res.schema.relations });
+    end();
+    set(() => next);
+    setSql(text);
+    setSelection(null);
+    setInspector(false);
+    requestAnimationFrame(() => fitTo(next));
+    return true;
+  };
+
+  const toggleAi = () => {
+    setAi((v) => !v);
+    setInspector(false);
+    setSuggestOpen(false);
+    setHelp(false);
   };
 
   const loadSample = (id: string) => {
@@ -401,12 +443,14 @@ export function ErApp() {
       if (suggestOpen || help) {
         setSuggestOpen(false);
         setHelp(false);
-      } else if (inspector) setInspector(false);
+      } else if (ai) setAi(false);
+      else if (inspector) setInspector(false);
       else setSelection(null);
     } else if (e.key === "Enter" && sel) {
       e.preventDefault();
       openInspector(sel);
     } else if (k === "n") createTableCenter();
+    else if (k === "i") toggleAi();
     else if (k === "d" && schema.tables.length) setSim(true);
     else if (k === "f") fitTo(schema);
     else if (k === "l") arrange();
@@ -423,6 +467,7 @@ export function ErApp() {
 
   const api = { schema, dialect, set, begin, end, onSelect: select, onFocusTable: focusTable };
   const showInspector = inspector && !!sel;
+  const showAi = ai && !showInspector;
 
   return (
     <div
@@ -447,10 +492,11 @@ export function ErApp() {
         <span className="mx-1.5 h-4 w-px bg-fg/10" />
         <ToolButton icon="plus" label="Tabla" showLabel onClick={createTableCenter} kbd="N" />
         <ToolButton icon="layout" label="Ordenar automáticamente" onClick={arrange} disabled={!schema.tables.length} kbd="L" />
+        <ToolButton icon="sparkle" label="Asistente IA" showLabel onClick={toggleAi} active={showAi} kbd="I" />
         <ToolButton icon="dice" label="Simular datos" showLabel onClick={() => setSim(true)} disabled={!schema.tables.length} kbd="D" />
         {suggestions.length > 0 && (
           <div className="relative">
-            <ToolButton icon="sparkle" label="Sugerir relaciones" onClick={() => setSuggestOpen((v) => !v)} badge={suggestions.length} active={suggestOpen} />
+            <ToolButton icon="link" label="Sugerir relaciones" onClick={() => setSuggestOpen((v) => !v)} badge={suggestions.length} active={suggestOpen} />
             {suggestOpen && (
               <div className="absolute top-10 left-0 z-40 w-80 animate-drop rounded-2xl border border-[var(--win-line)] bg-ctp-base p-3 shadow-2xl">
                 <p className="text-[12.5px] font-semibold">Relaciones por convención de nombres</p>
@@ -586,8 +632,9 @@ export function ErApp() {
             />
           )}
 
-          {!schema.tables.length && (
+          {!schema.tables.length && !showAi && (
             <EmptyState
+              onAi={() => setAi(true)}
               onSql={() => {
                 setPanel(true);
                 setPanelTab("sql");
@@ -617,7 +664,7 @@ export function ErApp() {
                 </span>
               )}
             </div>
-            <div className={`pointer-events-auto relative ml-auto flex items-center gap-0.5 rounded-xl border border-[var(--win-line)] bg-ctp-base/90 p-0.5 shadow-lg backdrop-blur transition-[margin] ${showInspector ? "@3xl:mr-[352px]" : ""}`}>
+            <div className={`pointer-events-auto relative ml-auto flex items-center gap-0.5 rounded-xl border border-[var(--win-line)] bg-ctp-base/90 p-0.5 shadow-lg backdrop-blur transition-[margin] ${showInspector ? "@3xl:mr-[352px]" : showAi ? "@3xl:mr-[372px]" : ""}`}>
               <ToolButton icon="minus" label="Alejar" onClick={() => zoomBy(0.8)} kbd="-" />
               <button type="button" onClick={() => animateViewport({ ...viewport, k: 1 })} title="Zoom al 100% (0)" className="h-8 min-w-11 rounded-lg px-1 text-[11.5px] font-semibold text-ctp-subtext1 tabular-nums hover:bg-fg/[0.06]">
                 {Math.round(viewport.k * 100)}%
@@ -632,6 +679,25 @@ export function ErApp() {
               {help && <HelpCard onClose={() => setHelp(false)} />}
             </div>
           </div>
+
+          {showAi && (
+            <AiPanel
+              messages={aiMessages}
+              setMessages={setAiMessages}
+              getSql={() => (schema.tables.length ? toSql(schema, dialect) : "")}
+              dialect={dialect}
+              hasTables={schema.tables.length > 0}
+              onApply={applyAi}
+              onUndo={() => {
+                end();
+                undo();
+              }}
+              onClose={() => {
+                setAi(false);
+                rootRef.current?.focus({ preventScroll: true });
+              }}
+            />
+          )}
 
           {showInspector && (
             <Inspector
@@ -706,6 +772,7 @@ const SHORTCUTS: [string, string][] = [
   ["Rueda / arrastrar fondo", "Moverse"],
   ["⌘ + rueda", "Zoom"],
   ["N · L · F", "Tabla · ordenar · ajustar"],
+  ["I", "Asistente IA"],
   ["D", "Simular datos de prueba"],
   ["Flechas", "Mover la tabla elegida"],
   ["Supr · ⌘D", "Eliminar · duplicar"],
@@ -733,7 +800,7 @@ function HelpCard({ onClose }: { onClose: () => void }) {
   );
 }
 
-function EmptyState({ onSql, onSample, onTable }: { onSql: () => void; onSample: () => void; onTable: () => void }) {
+function EmptyState({ onAi, onSql, onSample, onTable }: { onAi: () => void; onSql: () => void; onSample: () => void; onTable: () => void }) {
   return (
     <div className="pointer-events-none absolute inset-0 grid place-items-center p-6">
       <div className="pointer-events-auto max-w-sm animate-rise rounded-3xl border border-[var(--win-line)] bg-ctp-base/95 p-7 text-center shadow-2xl backdrop-blur">
@@ -741,9 +808,13 @@ function EmptyState({ onSql, onSample, onTable }: { onSql: () => void; onSample:
           <Icon name="diagram" className="size-7" />
         </div>
         <h3 className="mt-4 text-[17px] font-semibold tracking-tight">Dibuja tu base de datos</h3>
-        <p className="mt-1.5 text-[13px] leading-relaxed text-ctp-subtext1">Pega tus CREATE TABLE, suelta un archivo .sql aquí o empieza desde cero. Las relaciones se dibujan solas.</p>
+        <p className="mt-1.5 text-[13px] leading-relaxed text-ctp-subtext1">Describe tu proyecto y la IA arma el modelo, pega tus CREATE TABLE, suelta un archivo .sql aquí o empieza desde cero. Las relaciones se dibujan solas.</p>
         <div className="mt-5 grid gap-2">
-          <button type="button" onClick={onSql} className="h-10 rounded-xl bg-accent text-[13px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98]">
+          <button type="button" onClick={onAi} className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-accent text-[13px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98]">
+            <Icon name="sparkle" className="size-4" />
+            Diseñar con IA
+          </button>
+          <button type="button" onClick={onSql} className="h-9 rounded-xl bg-fg/[0.06] text-[12.5px] font-medium transition hover:bg-fg/[0.1]">
             Pegar SQL
           </button>
           <div className="grid grid-cols-2 gap-2">
