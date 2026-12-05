@@ -131,7 +131,7 @@ function sentences(r: Rng, min = 1, max = 2) {
 }
 
 // ── Tipo de dato ─────────────────────────────────────────────────────────
-type Kind =
+export type Kind =
   | { k: "int"; min: number; max: number }
   | { k: "dec"; scale: number; max: number }
   | { k: "bool" }
@@ -139,7 +139,7 @@ type Kind =
   | { k: "enum"; values: string[] }
   | { k: "text"; max?: number };
 
-function kindOf(c: Column): Kind {
+export function kindOf(c: Column): Kind {
   const t = c.type.trim().toLowerCase();
   const enumM = /^(enum|set)\s*\((.*)\)/.exec(t);
   if (enumM) return { k: "enum", values: [...c.type.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'")) };
@@ -169,7 +169,7 @@ function kindOf(c: Column): Kind {
 }
 
 /** Lo que dice un CHECK sencillo: valores permitidos y rango. */
-function readCheck(check?: string) {
+export function readCheck(check?: string) {
   const out: { values?: (string | number)[]; min?: number; max?: number; strict?: [boolean, boolean] } = {};
   if (!check) return out;
   const inM = /\bIN\s*\(([^)]*)\)/i.exec(check);
@@ -699,7 +699,7 @@ export function formatCell(v: Cell, c: Column) {
   return k.k === "dec" ? v.toFixed(k.scale) : String(v);
 }
 
-function sqlLiteral(v: Cell, c: Column, d: Dialect) {
+export function sqlLiteral(v: Cell, c: Column, d: Dialect) {
   if (v === null) return "NULL";
   if (typeof v === "boolean") return d === "postgres" || d === "mysql" ? (v ? "TRUE" : "FALSE") : v ? "1" : "0";
   if (typeof v === "number") return formatCell(v, c);

@@ -89,7 +89,8 @@ export function ErCanvas(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Rueda: desplazar; con Ctrl/⌘ o pellizco, zoom hacia el puntero
+  // Rueda: zoom hacia el puntero (sin Ctrl). Shift + rueda o el desplazamiento
+  // horizontal del trackpad mueven el lienzo.
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
@@ -98,15 +99,19 @@ export function ErCanvas(p: Props) {
       const rect = el.getBoundingClientRect();
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
-      if (e.ctrlKey || e.metaKey) {
-        setViewport((v) => {
-          const k = Math.min(MAX_K, Math.max(MIN_K, v.k * Math.exp(-e.deltaY * (e.deltaMode ? 0.05 : 0.01))));
-          return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k };
-        });
-      } else {
-        const f = e.deltaMode ? 16 : 1;
+      const f = e.deltaMode ? 16 : 1;
+      const pan = e.shiftKey || (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaX) > Math.abs(e.deltaY));
+      if (pan) {
         setViewport((v) => ({ ...v, x: v.x - (e.shiftKey ? e.deltaY : e.deltaX) * f, y: v.y - (e.shiftKey ? 0 : e.deltaY) * f }));
+        return;
       }
+      // Pellizco del trackpad llega con ctrlKey y deltas pequeños: más sensible
+      const rate = e.ctrlKey || e.metaKey ? 0.01 : 0.0015;
+      const dy = Math.max(-120, Math.min(120, e.deltaY * f));
+      setViewport((v) => {
+        const k = Math.min(MAX_K, Math.max(MIN_K, v.k * Math.exp(-dy * rate)));
+        return { k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k };
+      });
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);

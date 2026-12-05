@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { notify } from "@/components/os/events";
 import { Icon } from "@/components/ui/icons";
 import { autoLayout, type Positions } from "@/lib/er/layout";
@@ -14,6 +14,9 @@ import { DataSim } from "./data-sim";
 import { exportImage } from "./export-image";
 import { edgeGeometry, refreshFonts, tableSize } from "./geometry";
 import { Inspector } from "./inspector";
+import { AppSim, type SimCache } from "./app-sim/app-sim";
+import { Learning } from "./learning/learning";
+import { EMPTY_MODEL, loadIndex, modelKey, ModelMenu, newModelId, NewModelDialog, saveIndex, seedModel, uniqueName, type ModelMeta, type NewModelChoice } from "./models";
 import { SidePanel, type PanelTab } from "./side-panel";
 import { ToolButton } from "./ui";
 import { useHistory } from "./use-history";
@@ -23,7 +26,6 @@ import { useHistory } from "./use-history";
  * relaciona y exporta. Todo vive en este navegador (localStorage).
  */
 
-const STORE = "er-diagram-v1";
 const UI_STORE = "er-ui-v1";
 type Ui = { panel: boolean; minimap: boolean };
 const loadUi = (): Ui => {
@@ -35,9 +37,9 @@ const loadUi = (): Ui => {
 };
 type Saved = { schema: Schema; sql: string; dialect: Dialect; viewport?: Viewport };
 
-function load(): Saved | null {
+function load(key: string): Saved | null {
   try {
-    const raw = localStorage.getItem(STORE);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const v = JSON.parse(raw) as Saved;
     return Array.isArray(v?.schema?.tables) ? v : null;
@@ -61,9 +63,9 @@ function place(s: Schema): Schema {
   return { ...s, tables: s.tables.map((t) => (pos[t.id] ? { ...t, ...pos[t.id] } : t)) };
 }
 
-function initial(): Saved {
+function initial(key: string): Saved {
   refreshFonts();
-  const saved = load();
+  const saved = load(key);
   if (saved) return saved;
   const sample = SAMPLES[0];
   return { schema: place(parseSql(sample.sql).schema), sql: sample.sql, dialect: "postgres" };
@@ -71,8 +73,102 @@ function initial(): Saved {
 
 const ease = (t: number) => 1 - Math.pow(1 - t, 3);
 
+type EditorProps = {
+  storeKey: string;
+  modelName: string;
+  modelBar: ReactNode;
+  startAi?: boolean;
+  onSaved: (tables: number, touched: boolean) => void;
+  onNewModel: () => void;
+  onOpenAsModel: (sql: string, name: string) => void;
+};
+
+/** Varios modelos: cada uno se edita con su propio historial (se remonta al cambiar). */
 export function ErApp() {
-  const [boot] = useState(initial);
+  const [ix, setIx] = useState(loadIndex);
+  const [creating, setCreating] = useState(false);
+  const [startAi, setStartAi] = useState<string | null>(null);
+  const active = ix.models.find((m) => m.id === ix.active)!;
+
+  useEffect(() => saveIndex(ix), [ix]);
+
+  const update = (fn: (models: ModelMeta[]) => ModelMeta[], activeId?: string) => setIx((v) => ({ active: activeId ?? v.active, models: fn(v.models) }));
+  const add = (name: string, data: ReturnType<typeof EMPTY_MODEL>, ai = false) => {
+    const id = newModelId();
+    seedModel(id, data);
+    update((ms) => [...ms, { id, name: uniqueName(ms, name), tables: data.schema.tables.length, updated: Date.now() }], id);
+    setStartAi(ai ? id : null);
+    return id;
+  };
+  const dialectOf = (id: string) => load(modelKey(id))?.dialect ?? "postgres";
+
+  const create = (c: NewModelChoice) => {
+    setCreating(false);
+    const sample = c.start === "sample" ? SAMPLES.find((s) => s.id === c.sample) : null;
+    if (sample) add(c.name, { schema: place(parseSql(sample.sql).schema), sql: sample.sql, dialect: c.dialect });
+    else add(c.name, EMPTY_MODEL(c.dialect), c.start === "ai");
+    notify(`Modelo “${c.name}” creado`);
+  };
+
+  const duplicate = (id: string) => {
+    const m = ix.models.find((x) => x.id === id);
+    const data = load(modelKey(id));
+    if (!m || !data) return;
+    add(`${m.name} (copia)`, { schema: data.schema, sql: data.sql, dialect: data.dialect });
+    notify(`Copia de “${m.name}” creada`);
+  };
+
+  const remove = (id: string) => {
+    if (ix.models.length < 2) return;
+    const m = ix.models.find((x) => x.id === id);
+    // Después de desmontar el editor (que guarda al salir) se borran sus datos
+    setTimeout(() => {
+      try {
+        localStorage.removeItem(modelKey(id));
+      } catch {}
+    }, 50);
+    setStartAi(null);
+    const rest = ix.models.filter((x) => x.id !== id);
+    const next = id === ix.active ? [...rest].sort((a, b) => b.updated - a.updated)[0].id : ix.active;
+    update(() => rest, next);
+    notify(`Modelo “${m?.name}” eliminado`);
+  };
+
+  return (
+    <>
+      <ErEditor
+        key={active.id}
+        storeKey={modelKey(active.id)}
+        modelName={active.name}
+        startAi={startAi === active.id}
+        onSaved={(tables, touched) => update((ms) => ms.map((m) => (m.id === active.id ? { ...m, tables, updated: touched ? Date.now() : m.updated } : m)))}
+        onNewModel={() => setCreating(true)}
+        onOpenAsModel={(sql, name) => {
+          add(name, { schema: place(parseSql(sql).schema), sql, dialect: dialectOf(active.id) });
+          setTimeout(() => notify(`Modelo “${name}” creado · el tuyo sigue en el selector`), 600);
+        }}
+        modelBar={
+          <ModelMenu
+            models={ix.models}
+            active={active.id}
+            onOpen={(id) => {
+              setStartAi(null);
+              update((ms) => ms, id);
+            }}
+            onNew={() => setCreating(true)}
+            onRename={(id, name) => update((ms) => ms.map((m) => (m.id === id ? { ...m, name: uniqueName(ms.filter((x) => x.id !== id), name) } : m)))}
+            onDuplicate={duplicate}
+            onDelete={remove}
+          />
+        }
+      />
+      {creating && <NewModelDialog models={ix.models} dialect={dialectOf(active.id)} onCreate={create} onClose={() => setCreating(false)} />}
+    </>
+  );
+}
+
+function ErEditor({ storeKey, modelName, modelBar, startAi, onSaved, onNewModel, onOpenAsModel }: EditorProps) {
+  const [boot] = useState(() => initial(storeKey));
   const { state: schema, set, begin, end, undo, redo, canUndo, canRedo } = useHistory<Schema>(() => boot.schema);
   const [sql, setSql] = useState(boot.sql);
   const [dialect, setDialect] = useState<Dialect>(boot.dialect);
@@ -87,11 +183,19 @@ export function ErApp() {
   const [dragging, setDragging] = useState(false);
   const [help, setHelp] = useState(false);
   const [sim, setSim] = useState(false);
+  const [learn, setLearn] = useState(false);
+  // Los datos de la app simulada se conservan al cerrarla y volver a abrirla
+  const [appSim, setAppSim] = useState<{ cache: SimCache | null } | null>(null);
+  const simCache = useRef<SimCache | null>(null);
+  const keepSim = useCallback((c: SimCache) => {
+    simCache.current = c;
+  }, []);
+  const openSim = () => schema.tables.length && setAppSim({ cache: simCache.current });
   const [panelTab, setPanelTab] = useState<PanelTab>("sql");
   const [search, setSearch] = useState("");
   const [focusName, setFocusName] = useState(0);
   const [suggestOpen, setSuggestOpen] = useState(false);
-  const [ai, setAi] = useState(false);
+  const [ai, setAi] = useState(!!startAi);
   const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
   const [, setFontsReady] = useState(0);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -123,11 +227,39 @@ export function ErApp() {
   useEffect(() => {
     const id = setTimeout(() => {
       try {
-        localStorage.setItem(STORE, JSON.stringify({ schema, sql, dialect, viewport } satisfies Saved));
+        localStorage.setItem(storeKey, JSON.stringify({ schema, sql, dialect, viewport } satisfies Saved));
       } catch {}
     }, 400);
     return () => clearTimeout(id);
-  }, [schema, sql, dialect, viewport]);
+  }, [storeKey, schema, sql, dialect, viewport]);
+
+  // Al cambiar de modelo se guarda al instante lo último que no alcanzó el temporizador
+  const latest = useRef<Saved>({ schema, sql, dialect, viewport });
+  useEffect(() => {
+    latest.current = { schema, sql, dialect, viewport };
+  });
+  useEffect(
+    () => () => {
+      try {
+        localStorage.setItem(storeKey, JSON.stringify(latest.current));
+      } catch {}
+    },
+    [storeKey],
+  );
+
+  // Resumen del modelo en el selector (solo cuando cambia el contenido, no la cámara)
+  const savedOnce = useRef(false);
+  const onSavedRef = useRef(onSaved);
+  useEffect(() => {
+    onSavedRef.current = onSaved;
+  });
+  useEffect(() => {
+    // La primera vez solo corrige el conteo de tablas, sin marcarlo como editado
+    const touched = savedOnce.current;
+    savedOnce.current = true;
+    const id = setTimeout(() => onSavedRef.current(schema.tables.length, touched), touched ? 600 : 0);
+    return () => clearTimeout(id);
+  }, [schema, sql, dialect]);
 
   // Si la selección desaparece (deshacer, borrar), se limpia
   const sel = selection && (selection.kind === "table" ? tableById(schema, selection.id) : schema.relations.find((r) => r.id === selection.id)) ? selection : null;
@@ -449,9 +581,15 @@ export function ErApp() {
     } else if (e.key === "Enter" && sel) {
       e.preventDefault();
       openInspector(sel);
-    } else if (k === "n") createTableCenter();
+    } else if (k === "n" && e.shiftKey) {
+      e.preventDefault(); // que la “N” no se escriba en el nombre del diálogo
+      onNewModel();
+    }
+    else if (k === "n") createTableCenter();
     else if (k === "i") toggleAi();
     else if (k === "d" && schema.tables.length) setSim(true);
+    else if (k === "e") setLearn(true);
+    else if (k === "a") openSim();
     else if (k === "f") fitTo(schema);
     else if (k === "l") arrange();
     else if (e.key === "+" || e.key === "=") zoomBy(1.25);
@@ -490,10 +628,14 @@ export function ErApp() {
       <div className="flex h-11 shrink-0 items-center gap-0.5 border-b border-[var(--win-line)] bg-ctp-base px-2">
         <ToolButton icon="sidebar" label="SQL y exportar" onClick={() => setPanel((v) => !v)} active={panel} />
         <span className="mx-1.5 h-4 w-px bg-fg/10" />
+        {modelBar}
+        <span className="mx-1.5 h-4 w-px bg-fg/10" />
         <ToolButton icon="plus" label="Tabla" showLabel onClick={createTableCenter} kbd="N" />
         <ToolButton icon="layout" label="Ordenar automáticamente" onClick={arrange} disabled={!schema.tables.length} kbd="L" />
         <ToolButton icon="sparkle" label="Asistente IA" showLabel onClick={toggleAi} active={showAi} kbd="I" />
         <ToolButton icon="dice" label="Simular datos" showLabel onClick={() => setSim(true)} disabled={!schema.tables.length} kbd="D" />
+        <ToolButton icon="play" label="Probar como app" showLabel onClick={openSim} disabled={!schema.tables.length} kbd="A" />
+        <ToolButton icon="book" label="Learning" showLabel onClick={() => setLearn(true)} kbd="E" />
         {suggestions.length > 0 && (
           <div className="relative">
             <ToolButton icon="link" label="Sugerir relaciones" onClick={() => setSuggestOpen((v) => !v)} badge={suggestions.length} active={suggestOpen} />
@@ -713,6 +855,36 @@ export function ErApp() {
         </div>
       </div>
 
+      {appSim && (
+        <AppSim
+          schema={schema}
+          dialect={dialect}
+          modelName={modelName}
+          cache={appSim.cache}
+          onCache={keepSim}
+          onClose={() => {
+            setAppSim(null);
+            rootRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+
+      {learn && (
+        <Learning
+          schema={schema}
+          dialect={dialect}
+          onClose={() => {
+            setLearn(false);
+            rootRef.current?.focus({ preventScroll: true });
+          }}
+          onTry={(text, name) => {
+            setLearn(false);
+            // Se abre como modelo nuevo: el del usuario no se toca
+            onOpenAsModel(text, name);
+          }}
+        />
+      )}
+
       {sim && (
         <DataSim
           schema={schema}
@@ -769,11 +941,14 @@ const SHORTCUTS: [string, string][] = [
   ["Doble clic / Enter", "Editar propiedades"],
   ["Doble clic en vacío", "Nueva tabla"],
   ["Arrastrar ● de una columna", "Crear relación"],
-  ["Rueda / arrastrar fondo", "Moverse"],
-  ["⌘ + rueda", "Zoom"],
+  ["Arrastrar fondo / Shift + rueda", "Moverse"],
+  ["Rueda del mouse", "Zoom"],
+  ["⇧N", "Nuevo modelo"],
   ["N · L · F", "Tabla · ordenar · ajustar"],
   ["I", "Asistente IA"],
   ["D", "Simular datos de prueba"],
+  ["A", "Probar el modelo como app"],
+  ["E", "Learning: aprende a diseñar"],
   ["Flechas", "Mover la tabla elegida"],
   ["Supr · ⌘D", "Eliminar · duplicar"],
   ["⌘Z · ⇧⌘Z", "Deshacer · rehacer"],
