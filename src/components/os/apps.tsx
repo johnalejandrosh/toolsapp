@@ -3,6 +3,7 @@
 import { memo, type ReactNode } from "react";
 import { CriptoApp } from "@/components/apps/cripto-app";
 import { ErApp } from "@/components/er/er-app";
+import { MicroApp } from "@/components/micro/micro-app";
 import { ReplicarApp } from "@/components/apps/replicar-app";
 import { SettingsApp } from "@/components/apps/settings-app";
 import { TablerosApp } from "@/components/apps/tableros-app";
@@ -97,6 +98,17 @@ export const APPS: AppDef[] = [
     pinned: true,
     keywords: "diagrama er erd entidad relacion base de datos bd sql create table schema esquema tablas llaves foraneas fk pk postgres mysql sqlite sql server dbml mermaid modelo datos",
     render: () => <ErApp />,
+  },
+  {
+    id: "microservicios",
+    name: "Microservicios",
+    description: "Aprende arquitectura de microservicios con escenas animadas e interactivas, y diseña la tuya",
+    icon: "nodes",
+    color: "#14b8a6",
+    size: { w: 1280, h: 820 },
+    pinned: true,
+    keywords: "microservicios microservices arquitectura monolito api gateway kafka eventos mensajeria saga circuit breaker kubernetes docker contenedores escalado observabilidad trazas ddd dominio diseño sistemas distribuidos rest grpc",
+    render: () => <MicroApp />,
   },
   {
     id: "tunel",
