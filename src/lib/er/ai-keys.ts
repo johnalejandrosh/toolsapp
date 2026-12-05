@@ -1,54 +1,83 @@
 import { randomBytes } from "node:crypto";
+import type { KeyStatus, Provider } from "./ai";
 
 /**
- * API keys de Anthropic que cada usuario pega en el diagrama ER.
+ * API keys (Anthropic u OpenAI) que cada usuario pega en el diagrama ER.
  *
  * Viven SOLO en la memoria de este proceso del servidor: no se escriben en disco,
  * ni en variables de entorno, ni se devuelven nunca al navegador. El navegador
  * solo guarda una cookie httpOnly con un id de sesión aleatorio que apunta aquí.
- * Al reiniciar el servidor (o tras un rato sin uso) la key se pierde y el usuario
- * la vuelve a pegar.
+ * Al reiniciar el servidor (o tras un rato sin uso) las keys se pierden y el
+ * usuario las vuelve a pegar.
  */
 
 export const SESSION_COOKIE = "er_ai_session";
-/** Tiempo sin uso tras el que se olvida la key. */
+/** Tiempo sin uso tras el que se olvida la sesión con sus keys. */
 export const IDLE_MS = 8 * 60 * 60 * 1000;
 
-type Entry = { key: string; lastUsed: number };
+export type ProviderKey = { key: string; model: string; models?: string[] };
+type Session = { keys: Partial<Record<Provider, ProviderKey>>; active: Provider | null; lastUsed: number };
 
 // En globalThis para que la recarga en caliente de `next dev` no borre el mapa
-const g = globalThis as typeof globalThis & { __erAiKeys?: Map<string, Entry> };
-const store = (g.__erAiKeys ??= new Map<string, Entry>());
+const g = globalThis as typeof globalThis & { __erAiSessions?: Map<string, Session> };
+const store = (g.__erAiSessions ??= new Map<string, Session>());
 
 function sweep(now = Date.now()) {
-  for (const [id, e] of store) if (now - e.lastUsed > IDLE_MS) store.delete(id);
+  for (const [id, s] of store) if (now - s.lastUsed > IDLE_MS) store.delete(id);
 }
 
 export function newSessionId() {
   return randomBytes(32).toString("base64url");
 }
 
-export function saveKey(sessionId: string, key: string) {
-  sweep();
-  store.set(sessionId, { key, lastUsed: Date.now() });
-}
-
-export function getKey(sessionId: string | undefined): string | null {
-  if (!sessionId) return null;
-  const e = store.get(sessionId);
-  if (!e) return null;
+/** La sesión vigente, o null si no existe o caducó. Cada lectura renueva el plazo. */
+export function getSession(id: string | undefined): Session | null {
+  if (!id) return null;
+  const s = store.get(id);
+  if (!s) return null;
   const now = Date.now();
-  if (now - e.lastUsed > IDLE_MS) {
-    store.delete(sessionId);
+  if (now - s.lastUsed > IDLE_MS) {
+    store.delete(id);
     return null;
   }
-  e.lastUsed = now;
-  return e.key;
+  s.lastUsed = now;
+  return s;
 }
 
-export function forgetKey(sessionId: string | undefined) {
-  if (sessionId) store.delete(sessionId);
+/** Guarda la key de un proveedor y lo deja activo; devuelve el id de sesión (nuevo si no había). */
+export function saveKey(id: string | undefined, provider: Provider, entry: ProviderKey): string {
+  sweep();
+  let s = getSession(id);
+  if (!s || !id) {
+    id = newSessionId();
+    s = { keys: {}, active: null, lastUsed: Date.now() };
+    store.set(id, s);
+  }
+  s.keys[provider] = entry;
+  s.active = provider;
+  return id;
+}
+
+/** Quita la key de un proveedor; si no queda ninguna se borra la sesión. Devuelve si la sesión sigue viva. */
+export function forgetKey(id: string | undefined, provider: Provider | null): boolean {
+  const s = getSession(id);
+  if (!s || !id) return false;
+  if (provider) delete s.keys[provider];
+  else s.keys = {};
+  if (s.active && !s.keys[s.active]) s.active = (Object.keys(s.keys)[0] as Provider | undefined) ?? null;
+  if (!s.active) {
+    store.delete(id);
+    return false;
+  }
+  return true;
 }
 
 /** Últimos 4 caracteres, para mostrar qué key está activa sin revelarla. */
 export const keyHint = (key: string) => `…${key.slice(-4)}`;
+
+export function status(s: Session | null): KeyStatus {
+  if (!s) return { active: null, providers: {} };
+  const providers: KeyStatus["providers"] = {};
+  for (const [p, e] of Object.entries(s.keys) as [Provider, ProviderKey][]) providers[p] = { hint: keyHint(e.key), model: e.model, models: e.models };
+  return { active: s.active, providers };
+}

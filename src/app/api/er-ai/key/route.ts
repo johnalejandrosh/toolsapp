@@ -1,16 +1,17 @@
-import Anthropic from "@anthropic-ai/sdk";
 import { NextResponse, type NextRequest } from "next/server";
-import { forgetKey, getKey, IDLE_MS, keyHint, newSessionId, saveKey, SESSION_COOKIE } from "@/lib/er/ai-keys";
-import { ER_AI_MODEL } from "@/lib/er/ai";
+import { PROVIDERS, type KeyStatus, type Provider } from "@/lib/er/ai";
+import { forgetKey, getSession, IDLE_MS, saveKey, SESSION_COOKIE, status } from "@/lib/er/ai-keys";
+import { AiError, verifyKey } from "@/lib/er/ai-providers";
 
 /**
- * API key del asistente de IA del diagrama ER.
+ * API keys del asistente de IA del diagrama ER (Anthropic u OpenAI).
  *
- *   GET    → { configured: boolean, hint?: "…abcd" }
- *   POST   { apiKey } → la verifica con Anthropic y la guarda en la memoria del servidor
- *   DELETE → la olvida
+ *   GET    → KeyStatus
+ *   POST   { provider, apiKey } → la verifica con el proveedor, la guarda en la memoria del servidor y la deja activa
+ *   PATCH  { active?, model? } → cambia el proveedor activo o el modelo de OpenAI
+ *   DELETE ?provider=openai → olvida esa key (sin parámetro: todas)
  *
- * La key nunca vuelve al navegador: solo una cookie httpOnly con un id de sesión.
+ * Las keys nunca vuelven al navegador: solo una cookie httpOnly con un id de sesión.
  */
 
 const cookieOpts = {
@@ -21,44 +22,67 @@ const cookieOpts = {
   maxAge: IDLE_MS / 1000,
 };
 
+const isProvider = (v: unknown): v is Provider => PROVIDERS.some((p) => p.id === v);
+const json = (s: KeyStatus) => NextResponse.json(s, { headers: { "cache-control": "no-store" } });
+const sid = (r: NextRequest) => r.cookies.get(SESSION_COOKIE)?.value;
+
 export async function GET(request: NextRequest) {
-  const key = getKey(request.cookies.get(SESSION_COOKIE)?.value);
-  return NextResponse.json(key ? { configured: true, hint: keyHint(key) } : { configured: false }, { headers: { "cache-control": "no-store" } });
+  return json(status(getSession(sid(request))));
 }
 
 export async function POST(request: NextRequest) {
+  let provider: unknown;
   let apiKey = "";
   try {
-    const body = (await request.json()) as { apiKey?: unknown };
+    const body = (await request.json()) as { provider?: unknown; apiKey?: unknown };
+    provider = body.provider;
     apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
   } catch {}
-  if (!/^sk-ant-[\w-]{20,300}$/.test(apiKey)) {
-    return NextResponse.json({ error: "Eso no parece una API key de Anthropic (empieza por sk-ant-)." }, { status: 400 });
+  if (!isProvider(provider)) return NextResponse.json({ error: "Proveedor inválido." }, { status: 400 });
+  const shapeOk = provider === "anthropic" ? /^sk-ant-[\w-]{20,300}$/.test(apiKey) : /^sk-[\w-]{20,400}$/.test(apiKey) && !apiKey.startsWith("sk-ant-");
+  if (!shapeOk) {
+    const msg = provider === "anthropic" ? "Eso no parece una API key de Anthropic (empieza por sk-ant-)." : "Eso no parece una API key de OpenAI (empieza por sk-).";
+    return NextResponse.json({ error: msg }, { status: 400 });
   }
 
-  // Se comprueba antes de guardarla: consultar un modelo no gasta tokens
+  let verified: { model: string; models?: string[] };
   try {
-    await new Anthropic({ apiKey, maxRetries: 1, timeout: 15_000 }).models.retrieve(ER_AI_MODEL);
+    verified = await verifyKey(provider, apiKey);
   } catch (error) {
-    if (error instanceof Anthropic.AuthenticationError) return NextResponse.json({ error: "Anthropic rechazó la key: revisa que esté completa y activa." }, { status: 401 });
-    if (error instanceof Anthropic.PermissionDeniedError || error instanceof Anthropic.NotFoundError)
-      return NextResponse.json({ error: "La key es válida pero no tiene acceso al modelo del asistente." }, { status: 403 });
-    if (error instanceof Anthropic.RateLimitError) return NextResponse.json({ error: "Anthropic está limitando las peticiones de esta key; intenta en un momento." }, { status: 429 });
-    return NextResponse.json({ error: "No se pudo contactar a Anthropic para verificar la key." }, { status: 502 });
+    const e = error instanceof AiError ? error : new AiError("No se pudo verificar la key.", 502);
+    return NextResponse.json({ error: e.message }, { status: e.status });
   }
 
-  // Siempre un id nuevo: una sesión anterior no se reutiliza
-  forgetKey(request.cookies.get(SESSION_COOKIE)?.value);
-  const sessionId = newSessionId();
-  saveKey(sessionId, apiKey);
-  const res = NextResponse.json({ configured: true, hint: keyHint(apiKey) });
-  res.cookies.set(SESSION_COOKIE, sessionId, cookieOpts);
+  const id = saveKey(sid(request), provider, { key: apiKey, ...verified });
+  const res = json(status(getSession(id)));
+  res.cookies.set(SESSION_COOKIE, id, cookieOpts);
   return res;
 }
 
+export async function PATCH(request: NextRequest) {
+  const s = getSession(sid(request));
+  if (!s) return NextResponse.json({ error: "No hay keys guardadas." }, { status: 401 });
+  let body: { active?: unknown; model?: unknown } = {};
+  try {
+    body = await request.json();
+  } catch {}
+  if (body.active !== undefined) {
+    if (!isProvider(body.active) || !s.keys[body.active]) return NextResponse.json({ error: "No hay key guardada para ese proveedor." }, { status: 400 });
+    s.active = body.active;
+  }
+  if (body.model !== undefined) {
+    const entry = s.keys.openai;
+    if (typeof body.model !== "string" || !entry?.models?.includes(body.model)) return NextResponse.json({ error: "Modelo no disponible." }, { status: 400 });
+    entry.model = body.model;
+  }
+  return json(status(s));
+}
+
 export async function DELETE(request: NextRequest) {
-  forgetKey(request.cookies.get(SESSION_COOKIE)?.value);
-  const res = NextResponse.json({ configured: false });
-  res.cookies.set(SESSION_COOKIE, "", { ...cookieOpts, maxAge: 0 });
+  const p = request.nextUrl.searchParams.get("provider");
+  const id = sid(request);
+  const alive = forgetKey(id, isProvider(p) ? p : null);
+  const res = json(status(alive ? getSession(id) : null));
+  if (!alive) res.cookies.set(SESSION_COOKIE, "", { ...cookieOpts, maxAge: 0 });
   return res;
 }
